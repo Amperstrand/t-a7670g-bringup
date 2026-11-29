@@ -57,6 +57,10 @@ Tips:
   `/dev/serial/by-id/usb-1a86_USB_Single_Serial_<SERIAL>-if00`.
 - The CH343 supports auto-reset: flashing resets the board automatically.
 - Exit the monitor with `Ctrl-]`.
+- `tools/capture.py <port> <seconds> <outfile>` holds one serial session
+  and captures a full boot to a file (the port-open pulse is the reset —
+  see the script header). `tools/usbreset.py <tty>` issues a chip-level
+  USB reset to a latched CDC device without replugging.
 
 ## What you should see
 
