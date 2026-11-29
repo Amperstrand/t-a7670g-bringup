@@ -29,6 +29,7 @@
   ],
   "notes": [
     "Never connect a host machine to this AP if that host depends on WiFi for its own connectivity.",
-    "To secure: set AP_PASSWORD (>= 8 chars) and change authmode to WIFI_AUTH_WPA2_PSK in main/main.c."
+    "To secure: set AP_PASSWORD (>= 8 chars) and change authmode to WIFI_AUTH_WPA2_PSK in main/main.c.",
+    "Android clients may not resolve DNS on an unvalidated open network (validation itself needs DNS); raw-IP traffic works — see README Client notes."
   ]
 }

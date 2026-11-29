@@ -80,4 +80,5 @@ in its `expected.json` (and README). The short version:
 | AP clients get no internet | Confirm `PPP GOT IP` and `NAPT enabled` lines are present; CGNAT carriers can drop idle PDP contexts (reboot redials). |
 | Flashed but old firmware runs | You flashed a stale binary after a failed build — always chain `idf.py build && idf.py flash` or check for `Project build complete`. |
 | Flash fails intermittently / board seems to reset itself | Another process is holding the serial port (console daemons, port relays). Check `fuser -v /dev/ttyACM0` — stop the competing service for the flash window. Every port open/close pulses DTR/RTS, which resets auto-reset boards. |
+| Board stuck in a watchdog reset loop during early boot (console spam, never reaches the app) | A latched peripheral state — short reset pulses and USB-level resets do not clear it. Hold EN low for 10 s through the serial RTS line (pyserial: `s.rts = True`, sleep 10, `s.rts = False`), then watch one clean boot. Bench-proven on a WDT storm that died in `uart_hal_write_txfifo` during init. |
 | Build fails on `esp_wifi.h` | ESP-IDF not exported in this shell — `source ~/esp/esp-idf/export.sh`. |

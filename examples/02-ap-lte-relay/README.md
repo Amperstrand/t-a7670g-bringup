@@ -79,3 +79,16 @@ The machine-checkable version of this list is `expected.json`.
 Known limits (details in [docs/](../../docs/)): ~295 Kbps UART ceiling,
 CGNAT (no inbound), long-uptime DNS-wedge class (see RESEARCH.md —
 bigger `CONFIG_LWIP_DNS_TABLE_SIZE` if you soak it).
+
+## Client notes
+
+- Standard clients (laptops, most OSes, ESP32 STA) resolve DNS through the
+  DHCP-provided carrier resolver and work out of the box.
+- **Android quirk:** Android gates its system resolver on network
+  "validation" — and validation itself needs DNS. On an open,
+  unvalidated network a phone may show "no internet, kept connected" and
+  refuse hostname lookups, while raw-IP traffic works fine (ping
+  8.8.8.8). Verify the path with a Host-header fetch by IP:
+  `curl http://<ipv4-of-host>/ip -H 'Host: httpbin.org'`. A captive-portal
+  style DNS hijack on port 53 (what the full tollgate firmware does)
+  sidesteps this entirely.
