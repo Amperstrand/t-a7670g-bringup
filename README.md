@@ -1,0 +1,104 @@
+# t-a7670g-bringup
+
+Standalone bring-up project for the **LilyGo TTGO T-A7670G** — an ESP32
+development board with an onboard **SIMCom A7670G LTE Cat-1 modem**.
+
+The goal of this repository is simple: document the board well enough that
+anyone (human or AI agent) can start from *"just a WiFi access point"* and
+add the cellular upstream when ready. It is deliberately modular —
+no tollgate, no payments, no e-cash. Just the board, the modem, and the
+relay.
+
+- Machine-readable board profile: [`board.json`](board.json)
+- Hardware deep-dive: [`docs/HARDWARE.md`](docs/HARDWARE.md)
+- How to talk to the modem: [`docs/MODEM-AT.md`](docs/MODEM-AT.md)
+- Factory firmware / backup / power-on: [`docs/BRINGUP.md`](docs/BRINGUP.md)
+- Toolchain and flashing: [`docs/BUILD.md`](docs/BUILD.md)
+- What has been proven on this board (with numbers): [`docs/RESEARCH.md`](docs/RESEARCH.md)
+- Working with an AI agent in this repo: [`AGENTS.md`](AGENTS.md)
+
+## The board in one table
+
+| Component | Detail |
+|---|---|
+| Board | LilyGo TTGO T-A7670G (R2) |
+| MCU | ESP32-D0WD-V3 rev 3.1 — dual core, 240 MHz |
+| Flash | 4 MB |
+| PSRAM | 4 MB (QSPI) |
+| Modem | SIMCom A7670E-LNMV (Europe variant, LTE Cat-1: 10 Mbps DL / 5 Mbps UL) |
+| USB bridge | WCH CH343 CDC-ACM (`1a86:55d4`) |
+| Modem link | UART2 (PPPoS), tested up to 921600 baud |
+| Tested SIM | Telia Norway, data-only, APN `telia`, PIN disabled |
+
+The A7670E-**LNMV** variant has no GPS and no voice; SMS and data work.
+Full details and caveats in [`docs/HARDWARE.md`](docs/HARDWARE.md).
+
+## Examples
+
+| Example | What it proves | Status |
+|---|---|---|
+| [`examples/01-basic-ap`](examples/01-basic-ap) | WiFi access point only — no modem code at all | build-verified (ESP-IDF v5.3.1) |
+| [`examples/02-ap-lte-relay`](examples/02-ap-lte-relay) | WiFi AP + LTE PPP upstream + NAPT relay: clients of the AP reach the internet through the SIM | **hardware-verified 2026-08-08** |
+
+Every example carries a `README.md` and an `expected.json` — a
+machine-readable list of the observations that define a successful run.
+Treat `expected.json` as the acceptance test.
+
+## Quickstart
+
+Requirements: ESP-IDF v5.3.x, a T-A7670G with antenna attached and a data
+SIM inserted, and a USB cable.
+
+```bash
+source ~/esp/esp-idf/export.sh
+cd examples/01-basic-ap
+idf.py set-target esp32
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor    # Linux; use your board's port
+```
+
+Wait for `WiFi AP started` on the console, then from any phone or laptop:
+scan for the open network `T-A7670G-AP`, connect, and confirm you get a
+DHCP lease on `192.168.4.0/24`.
+
+For the cellular relay:
+
+```bash
+cd ../02-ap-lte-relay
+# set your carrier's APN in main/main.c (SIM_APN define) if not "telia"
+idf.py set-target esp32
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
+```
+
+The firmware powers the modem on via GPIO, registers on LTE, brings up
+PPP, starts the AP, and routes AP clients through the modem (NAPT +
+DNS relay). Expect `PPP GOT IP: ...` roughly 20–30 s after boot.
+
+## Known limitations (short list — details in the docs)
+
+- **UART is the throughput ceiling.** ~295 Kbps end-to-end at 921600 baud
+  (the board exposes no hardware flow control). LTE Cat-1 itself can do
+  far more; the UART is the bottleneck.
+- **Carrier-grade NAT.** The SIM gets a CGNAT address; inbound connections
+  are impossible without a VPN.
+- **Modem firmware quirks** (SIMCom `A7670M5_B03V01_240923`): see
+  [`docs/MODEM-AT.md`](docs/MODEM-AT.md) — most notably the AT HTTP stack
+  is broken for large bodies, which is why PPP is the right data path.
+- **Power events during early boot** can hard-hang the board with no
+  watchdog recovery — see `docs/BRINGUP.md`.
+
+## Provenance
+
+This repository is the hardware-first subset distilled from a private
+Amperstrand research project that runs a full payment-capable tollgate on
+this board. The research summary lives in
+[`docs/RESEARCH.md`](docs/RESEARCH.md). No payment code is included here —
+this repo is the foundation for anyone who just wants the board to work.
+
+## Contributing
+
+Issues and PRs welcome. Keep examples single-purpose: if you want to grow
+`01-basic-ap` into something bigger, add a new `NN-*` example instead.
+Read [`AGENTS.md`](AGENTS.md) first if you are (or are running) an AI
+coding agent.

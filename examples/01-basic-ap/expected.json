@@ -1,0 +1,34 @@
+{
+  "example": "01-basic-ap",
+  "description": "Minimal WiFi access point with DHCP. No modem, no internet behind the AP.",
+  "status": "build-verified (ESP-IDF v5.3.1); not yet hardware-verified",
+  "config": {
+    "ssid": "T-A7670G-AP",
+    "security": "open",
+    "channel": 1,
+    "max_clients": 4
+  },
+  "expected_console_lines": [
+    "basic_ap: === T-A7670G basic AP (example 01) ===",
+    "basic_ap: WiFi AP started: SSID='T-A7670G-AP', channel=1 (open)",
+    "basic_ap: AP IP: 192.168.4.1 — clients get DHCP leases on this /24"
+  ],
+  "expected_observations": {
+    "ap_beacon": "SSID 'T-A7670G-AP' appears in a WiFi scan from any client device",
+    "client_connect": "associating a client logs 'client connected: <mac>' on the console",
+    "client_disconnect": "leaving logs 'client disconnected: <mac>'",
+    "dhcp_lease": "client receives an address in 192.168.4.0/24, gateway 192.168.4.1",
+    "local_reachability": "the client can reach 192.168.4.1 (ping works)",
+    "no_internet": "by design: no route to the internet exists in this example",
+    "heartbeat": "every 30 s: '[uptime Ns] AP running, M client(s) connected'"
+  },
+  "verify_with": [
+    "WiFi scan from a phone or laptop",
+    "connect and check the DHCP lease in the client's network settings",
+    "ping 192.168.4.1 from the client"
+  ],
+  "notes": [
+    "Never connect a host machine to this AP if that host depends on WiFi for its own connectivity.",
+    "To secure: set AP_PASSWORD (>= 8 chars) and change authmode to WIFI_AUTH_WPA2_PSK in main/main.c."
+  ]
+}
