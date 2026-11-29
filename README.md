@@ -37,8 +37,8 @@ Full details and caveats in [`docs/HARDWARE.md`](docs/HARDWARE.md).
 
 | Example | What it proves | Status |
 |---|---|---|
-| [`examples/01-basic-ap`](examples/01-basic-ap) | WiFi access point only — no modem code at all | build-verified (ESP-IDF v5.3.1) |
-| [`examples/02-ap-lte-relay`](examples/02-ap-lte-relay) | WiFi AP + LTE PPP upstream + NAPT relay: clients of the AP reach the internet through the SIM | **hardware-verified 2026-08-08** |
+| [`examples/01-basic-ap`](examples/01-basic-ap) | WiFi access point only — no modem code at all | **hardware-verified 2026-11-29** (client association + DHCP + ping) |
+| [`examples/02-ap-lte-relay`](examples/02-ap-lte-relay) | WiFi AP + LTE PPP upstream + NAPT relay: clients of the AP reach the internet through the SIM | **hardware-verified 2026-08-08, re-verified 2026-11-29** (LTE registration, PPP IP, NAPT, HTTP through the SIM) |
 
 Every example carries a `README.md` and an `expected.json` — a
 machine-readable list of the observations that define a successful run.
@@ -95,6 +95,19 @@ Amperstrand research project that runs a full payment-capable tollgate on
 this board. The research summary lives in
 [`docs/RESEARCH.md`](docs/RESEARCH.md). No payment code is included here —
 this repo is the foundation for anyone who just wants the board to work.
+
+## Verification history
+
+- **2026-11-29** — both examples verified live on hardware: 01 flashed,
+  booted, phone client associated (DHCP `192.168.4.2`, ping 3/3 to the
+  gateway, association logged on the console); 02 flashed, LTE
+  registered, `PPP GOT IP 100.105.x`, NAPT + DNS relay enabled, HTTP
+  self-test through the cellular link. Captures in `evidence/`.
+  Bench lesson worth keeping: an unrelated daemon sharing the board's
+  serial port (here: a crash-retrying CCID reader relay that fell back
+  to `/dev/ttyACM0`) mimics board instability perfectly — random
+  POWERON_RESETs every ~8 s plus intermittent flash corruption. `fuser
+  -v <port>` before blaming hardware.
 
 ## Contributing
 

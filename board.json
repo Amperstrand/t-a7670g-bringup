@@ -90,14 +90,14 @@
     {
       "path": "examples/01-basic-ap",
       "name": "Basic WiFi access point (no modem)",
-      "status": "build-verified",
-      "hardware_verified": null
+      "status": "hardware-verified",
+      "hardware_verified": "2026-11-29"
     },
     {
       "path": "examples/02-ap-lte-relay",
       "name": "WiFi AP + LTE PPP upstream + NAPT relay",
       "status": "hardware-verified",
-      "hardware_verified": "2026-08-08"
+      "hardware_verified": "2026-08-08 (ancestor build); re-verified 2026-11-29"
     }
   ],
   "docs": [

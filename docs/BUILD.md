@@ -79,4 +79,5 @@ in its `expected.json` (and README). The short version:
 | `PPP timeout` in example 02 | No antenna, no SIM, wrong APN, or no LTE coverage — check `Signal: RSSI=...` line; RSSI 99 = no signal. |
 | AP clients get no internet | Confirm `PPP GOT IP` and `NAPT enabled` lines are present; CGNAT carriers can drop idle PDP contexts (reboot redials). |
 | Flashed but old firmware runs | You flashed a stale binary after a failed build — always chain `idf.py build && idf.py flash` or check for `Project build complete`. |
+| Flash fails intermittently / board seems to reset itself | Another process is holding the serial port (console daemons, port relays). Check `fuser -v /dev/ttyACM0` — stop the competing service for the flash window. Every port open/close pulses DTR/RTS, which resets auto-reset boards. |
 | Build fails on `esp_wifi.h` | ESP-IDF not exported in this shell — `source ~/esp/esp-idf/export.sh`. |

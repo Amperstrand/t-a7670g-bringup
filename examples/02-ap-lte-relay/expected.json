@@ -1,7 +1,7 @@
 {
   "example": "02-ap-lte-relay",
   "description": "WiFi AP + LTE PPP upstream + NAPT relay: AP clients reach the internet through the SIM.",
-  "status": "hardware-verified 2026-08-08 (direct ancestor of this code; cosmetic changes since: SSID and APN define)",
+  "status": "hardware-verified 2026-08-08 (direct ancestor of this code); re-verified on hardware 2026-11-29: LTE registered, PPP GOT IP 100.105.x, AP up, NAPT + DNS relay enabled, HTTP self-test through the PPP link (evidence/02-ap-lte-relay-boot-2026-11-29.log)",
   "config": {
     "ssid": "T-A7670G-AP",
     "security": "open",

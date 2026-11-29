@@ -1,0 +1,144 @@
+v:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+mode:DIO, clock div:2
+load:0x3fff0030�ets Jul 29 2019 12:21:46
+
+rst:0x1 (POWERON_RESET),boot:0x12 (SPI_FAST_FLASH_BOOT)
+configsip: 0, SPIWP:0xee
+clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+mode:DIO, clock div:2
+load:0x3fff0030,len:7176
+load:0x40078000,len:15564
+ho 0 tail 12 room 4
+load:0x40080400,len:4
+load:0x40080404,len:3904
+entry 0x40080640
+[0;32mI (31) boot: ESP-IDF v5.3.1 2nd stage bootloader[0m
+[0;32mI (31) boot: compile time Nov 29 2026 10:15:01[0m
+[0;32mI (31) boot: Multicore bootloader[0m
+[0;32mI (35) boot: chip revision: v3.1[0m
+[0;32mI (39) boot.esp32: SPI Speed      : 40MHz[0m
+[0;32mI (44) boot.esp32: SPI Mode       : DIO[0m
+[0;32mI (48) boot.esp32: SPI Flash Size : 4MB[0m
+[0;32mI (53) boot: Enabling RNG early entropy source...[0m
+[0;32mI (58) boot: Partition Table:[0m
+[0;32mI (62) boot: ## Label            Usage          Type ST Offset   Length[0m
+[0;32mI (69) boot:  0 nvs              WiFi data        01 02 00009000 00006000[0m
+[0;32mI (77) boot:  1 phy_init         RF data          01 01 0000f000 00001000[0m
+[0;32mI (84) boot:  2 factory          factory app      00 00 00010000 001f0000[0m
+[0;32mI (92) boot: End of partition table[0m
+[0;32mI (96) esp_image: segment 0: paddr=00010020 vaddr=3f400020 size=29818h (170008) map[0m
+[0;32mI (163) esp_image: segment 1: paddr=00039840 vaddr=3ffb0000 size=03f38h ( 16184) load[0m
+[0;32mI (169) esp_image: segment 2: paddr=0003d780 vaddr=40080000 size=02898h ( 10392) load[0m
+[0;32mI (173) esp_image: segment 3: paddr=00040020 vaddr=400d0020 size=b1ad8h (727768) map[0m
+[0;32mI (426) esp_image: segment 4: paddr=000f1b00 vaddr=40082898 size=159fch ( 88572) load[0m
+[0;32mI (473) boot: Loaded app from partition at offset 0x10000[0m
+[0;32mI (473) boot: Disabling RNG early entropy source...[0m
+[0;32mI (485) cpu_start: Multicore app[0m
+[0;32mI (493) cpu_start: Pro cpu start user code[0m
+[0;32mI (493) cpu_start: cpu freq: 160000000 Hz[0m
+[0;32mI (494) app_init: Application information:[0m
+[0;32mI (496) app_init: Project name:     ap_lte_relay[0m
+[0;32mI (502) app_init: App version:      1[0m
+[0;32mI (506) app_init: Compile time:     Nov 29 2026 10:14:57[0m
+[0;32mI (512) app_init: ELF file SHA256:  1d663a515...[0m
+[0;32mI (517) app_init: ESP-IDF:          v5.3.1[0m
+[0;32mI (522) efuse_init: Min chip rev:     v0.0[0m
+[0;32mI (527) efuse_init: Max chip rev:     v3.99 [0m
+[0;32mI (532) efuse_init: Chip rev:         v3.1[0m
+[0;32mI (537) heap_init: Initializing. RAM available for dynamic allocation:[0m
+[0;32mI (544) heap_init: At 3FFAE6E0 len 00001920 (6 KiB): DRAM[0m
+[0;32mI (550) heap_init: At 3FFB81A0 len 00027E60 (159 KiB): DRAM[0m
+[0;32mI (556) heap_init: At 3FFE0440 len 00003AE0 (14 KiB): D/IRAM[0m
+[0;32mI (563) heap_init: At 3FFE4350 len 0001BCB0 (111 KiB): D/IRAM[0m
+[0;32mI (569) heap_init: At 40098294 len 00007D6C (31 KiB): IRAM[0m
+[0;32mI (577) spi_flash: detected chip: generic[0m
+[0;32mI (580) spi_flash: flash io: dio[0m
+[0;32mI (585) main_task: Started on CPU0[0m
+[0;32mI (589) main_task: Calling app_main()[0m
+[0;32mI (592) test_gsm: [0m
+[0;32mI (595) test_gsm: ========================================[0m
+[0;32mI (601) test_gsm:   T-A7670G GSM Upstream + WiFi AP Test  [0m
+[0;32mI (607) test_gsm: ========================================[0m
+[0;32mI (613) test_gsm: [0m
+[0;32mI (639) test_gsm: [0m
+[0;32mI (639) test_gsm: --- Step 1: GSM Modem Init ---[0m
+[0;32mI (640) gsm_upstream: === GSM Init: APN=telia, TX=26 RX=27 baud=921600 ===[0m
+[0;32mI (644) gsm_upstream: Board power ON (GPIO12 HIGH)[0m
+[0;32mI (5449) gsm_upstream: Power sequence complete, waiting for modem boot...[0m
+[0;32mI (13450) gsm_upstream: Phase 1: Connecting at 115200 to set modem baud to 921600[0m
+[0;32mI (13451) uart: queue free spaces: 30[0m
+[0;32mI (13462) gsm_upstream: Modem synced at 115200, switching to 921600[0m
+[0;32mI (15179) gsm_upstream: Phase 2: Connecting at 921600 baud[0m
+[0;32mI (15180) uart: queue free spaces: 30[0m
+[0;32mI (15187) gsm_upstream: Modem sync OK (attempt 1)[0m
+[0;32mI (15187) gsm_upstream: GSM modem initialized[0m
+[0;32mI (15189) test_gsm: gsm_init OK — modem responding to AT[0m
+[0;32mI (15202) test_gsm: Signal: RSSI=12 (-89 dBm), BER=99[0m
+[0;32mI (15202) test_gsm: [0m
+[0;32mI (15203) test_gsm: --- Step 2: GSM PPP Connect ---[0m
+[0;32mI (15209) gsm_upstream: === GSM Connect ===[0m
+[0;32mI (15216) gsm_upstream: SIM READY[0m
+[0;32mI (15222) gsm_upstream: Signal: RSSI=12 (-89 dBm), BER=99[0m
+[0;32mI (15229) gsm_upstream: LTE registered (home)[0m
+[0;32mI (15232) gsm_upstream: Operator: 24214 (AcT=7)[0m
+[0;33mW (15237) gsm_upstream: AT AT+CGACT=1,1: no OK[0m
+[0;32mI (15246) gsm_upstream: PDP: +CGPADDR: 1,100.105.152.92[0m
+[0;32mI (15246) gsm_upstream: Switching to PPP data mode...[0m
+[0;32mI (15284) gsm_upstream: PPP GOT IP: 100.105.152.92[0m
+[0;32mI (15285) gsm_upstream: === GSM PPP connected! ===[0m
+[0;32mI (15284) esp-netif_lwip-ppp: Connected[0m
+[0;32mI (15289) test_gsm: gsm_connect OK — PPP upstream is LIVE[0m
+[0;32mI (15295) test_gsm: PPP IP: 100.105.152.92[0m
+[0;32mI (15300) test_gsm: PPP GW: 10.64.64.64[0m
+[0;32mI (15304) test_gsm: PPP mask: 255.255.255.255[0m
+[0;32mI (90310) test_gsm: [0m
+[0;32mI (90310) test_gsm: --- Step 3: WiFi AP Start ---[0m
+I (90313) wifi:wifi driver task: 3ffc73a8, prio:23, stack:6656, core=0
+I (90321) wifi:wifi firmware version: ccaebfa
+I (90321) wifi:wifi certification version: v7.0
+I (90322) wifi:config NVS flash: enabled
+I (90325) wifi:config nano formating: disabled
+I (90330) wifi:Init data frame dynamic rx buffer num: 32
+I (90335) wifi:Init static rx mgmt buffer num: 5
+I (90339) wifi:Init management short buffer num: 32
+I (90343) wifi:Init dynamic tx buffer num: 32
+I (90348) wifi:Init static rx buffer size: 1600
+I (90352) wifi:Init static rx buffer num: 10
+I (90356) wifi:Init dynamic rx buffer num: 32
+[0;32mI (90361) wifi_init: rx ba win: 6[0m
+[0;32mI (90364) wifi_init: accept mbox: 6[0m
+[0;32mI (90368) wifi_init: tcpip mbox: 32[0m
+[0;32mI (90372) wifi_init: udp mbox: 6[0m
+[0;32mI (90376) wifi_init: tcp mbox: 6[0m
+[0;32mI (90380) wifi_init: tcp tx win: 5760[0m
+[0;32mI (90384) wifi_init: tcp rx win: 5760[0m
+[0;32mI (90389) wifi_init: tcp mss: 1440[0m
+[0;32mI (90393) wifi_init: WiFi IRAM OP enabled[0m
+[0;32mI (90397) wifi_init: WiFi RX IRAM OP enabled[0m
+[0;32mI (90408) phy_init: phy_version 4830,54550f7,Jun 20 2024,14:22:08[0m
+I (90481) wifi:mode : softAP (8c:94:df:87:b7:1d)
+I (90483) wifi:Total power save buffer number: 16
+I (90483) wifi:Init max length of beacon: 752/752
+I (90484) wifi:Init max length of beacon: 752/752
+[0;32mI (90490) test_gsm: WiFi AP started: SSID='T-A7670G-AP', channel=1[0m
+[0;32mI (90491) esp_netif_lwip: DHCP server started on interface WIFI_AP_DEF with IP: 192.168.4.1[0m
+[0;32mI (90503) test_gsm: [0m
+[0;32mI (90507) test_gsm: --- Step 4: Enable NAPT (WiFi → LTE routing) ---[0m
+[0;32mI (90515) test_gsm: NAPT enabled on AP IP 192.168.4.1[0m
+[0;32mI (90520) test_gsm: DNS relay configured: 109.247.114.4[0m
+[0;32mI (90526) test_gsm: [0m
+[0;32mI (90529) test_gsm: --- Step 5: PPP Throughput Test ---[0m
+[0;32mI (90921) test_gsm: HTTP response: 200, Content-Length: 102400 bytes[0m
+[0;32mI (99681) test_gsm: Downloaded 102400 bytes in 8.76s = 11.4 KB/s (94 Kbps)[0m
+[0;32mI (102853) test_gsm: HTTP response: 200, Content-Length: 102400 bytes[0m
+[0;32mI (109246) test_gsm: Downloaded 102400 bytes in 6.39s = 15.6 KB/s (128 Kbps)[0m
+[0;32mI (112412) test_gsm: HTTP response: 200, Content-Length: 102400 bytes[0m
+[0;32mI (118427) test_gsm: Downloaded 102400 bytes in 6.01s = 16.6 KB/s (136 Kbps)[0m
+[0;32mI (121430) test_gsm: [0m
+[0;32mI (121430) test_gsm: ========================================[0m
+[0;32mI (121430) test_gsm:   Status Summary[0m
+[0;32mI (121433) test_gsm: ========================================[0m
+[0;32mI (121439) test_gsm:   GSM upstream: CONNECTED[0m
+[0;32mI (121444) test_gsm:   WiFi AP: 'T-A7670G-AP' (open)[0m
+[0;32mI (121450) test_gsm: ========================================[0m
+[0;32mI (121456) test_gsm: [0m

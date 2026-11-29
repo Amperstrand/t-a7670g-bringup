@@ -1,7 +1,7 @@
 {
   "example": "01-basic-ap",
   "description": "Minimal WiFi access point with DHCP. No modem, no internet behind the AP.",
-  "status": "build-verified (ESP-IDF v5.3.1); not yet hardware-verified",
+  "status": "hardware-verified 2026-11-29 (build + flash + boot + client association: DHCP lease 192.168.4.2, ping to 192.168.4.1 3/3, console logged the association). Evidence: evidence/01-basic-ap-*.log",
   "config": {
     "ssid": "T-A7670G-AP",
     "security": "open",
