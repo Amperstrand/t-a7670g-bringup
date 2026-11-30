@@ -14,6 +14,7 @@ relay.
 - How to talk to the modem: [`docs/MODEM-AT.md`](docs/MODEM-AT.md)
 - Factory firmware / backup / power-on: [`docs/BRINGUP.md`](docs/BRINGUP.md)
 - Toolchain and flashing: [`docs/BUILD.md`](docs/BUILD.md)
+- OTA updates on 4 MB flash without losing NVS: [`docs/OTA-4MB-LAYOUT.md`](docs/OTA-4MB-LAYOUT.md)
 - What has been proven on this board (with numbers): [`docs/RESEARCH.md`](docs/RESEARCH.md)
 - Working with an AI agent in this repo: [`AGENTS.md`](AGENTS.md)
 
