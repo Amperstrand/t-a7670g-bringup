@@ -49,6 +49,12 @@ idf.py -p <PORT> flash monitor
 3. The modem is powered by GPIO sequencing from the ESP32. If the board is
    dark over serial, a full power removal (unplug) may be required — see
    `docs/BRINGUP.md` before assuming software.
+4. **SMS tests are opt-in.** `examples/03-sms-loopback` costs one real SMS
+   and one network registration per run. Start it by hand with
+   `python3 tools/sms_loopback.py`; never from a routine, a CI job or a
+   loop. The number comes from `--to` or a file outside the repository and
+   is never compiled in or logged. The runner backs the board up first and
+   must leave it on the image it found.
 
 ## Code style
 

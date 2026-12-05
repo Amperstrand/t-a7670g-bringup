@@ -40,6 +40,7 @@ Full details and caveats in [`docs/HARDWARE.md`](docs/HARDWARE.md).
 |---|---|---|
 | [`examples/01-basic-ap`](examples/01-basic-ap) | WiFi access point only — no modem code at all | **hardware-verified 2026-11-29** (client association + DHCP + ping) |
 | [`examples/02-ap-lte-relay`](examples/02-ap-lte-relay) | WiFi AP + LTE PPP upstream + NAPT relay: clients of the AP reach the internet through the SIM | **hardware-verified 2026-08-08, re-verified 2026-11-29** (LTE registration, PPP IP, NAPT, HTTP through the SIM) |
+| [`examples/03-sms-loopback`](examples/03-sms-loopback) | SMS loopback through the modem layer: the board texts a number and reads the text back from the SIM — opt-in hardware test, one real SMS per run | **hardware-verified 2026-12-05** (text back after 9.2 s, RI pulse on GPIO33, deleted again) |
 
 Every example carries a `README.md` and an `expected.json` — a
 machine-readable list of the observations that define a successful run.
@@ -61,6 +62,19 @@ idf.py -p /dev/ttyACM0 flash monitor    # Linux; use your board's port
 Wait for `WiFi AP started` on the console, then from any phone or laptop:
 scan for the open network `T-A7670G-AP`, connect, and confirm you get a
 DHCP lease on `192.168.4.0/24`.
+
+For the SMS loopback (an opt-in hardware test: one real SMS and one
+network registration per run, started by hand, number kept outside the
+repository):
+
+```bash
+python3 tools/sms_loopback.py            # or: --to +<country><number>
+```
+
+It builds and flashes `examples/03-sms-loopback`, judges the one result
+line the board prints, writes redacted evidence and puts the board back on
+the image it found — see
+[`examples/03-sms-loopback/README.md`](examples/03-sms-loopback/README.md).
 
 For the cellular relay:
 

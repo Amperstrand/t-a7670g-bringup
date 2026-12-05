@@ -1,0 +1,2 @@
+{"test": "modem", "verdict": "PASS", "metrics": "registered=yes csq=23 own_number=file power_ons=1", "ts": "2026-12-05T21:38:41+00:00"}
+{"test": "sms_loop", "verdict": "PASS", "metrics": "round_trip=yes deleted=yes sent=yes to_own=no ms=9178 ri_pulses=1 tries=5 csq=23 reg=1", "ts": "2026-12-05T21:38:41+00:00"}

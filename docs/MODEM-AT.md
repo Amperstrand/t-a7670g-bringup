@@ -82,6 +82,7 @@ own TCP/IP stack (lwIP) do DNS/HTTP/TLS over the serial link. That is what
 | DNS | works | via PPP or `AT+CDNSGIP` |
 | AT HTTP GET/POST | works, small bodies | `AT+HTTPREAD` ≤30 bytes |
 | SMS send | works | `AT+CMGS` delivered and confirmed |
+| SMS read | works | `examples/03-sms-loopback`: text sent and read back on the same board after 9.2 s (`AT+CMGL`), RI pulses once on GPIO33 |
 | Voice call | no | data-only SIM + LNMV variant: instant ERROR |
 | GPS | no | no GNSS hardware on A7670G |
 | AT HTTP large bodies | broken | firmware bug above |
