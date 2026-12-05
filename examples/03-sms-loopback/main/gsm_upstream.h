@@ -144,9 +144,10 @@ typedef struct {
     int wait_ms;       /**< from the send to the read */
     int ri_pulses;     /**< falling edges on the RI pin since the send; -1 = not measured */
     int tries;         /**< polls of the SIM it took to find the text */
+    int attempts;      /**< how often the text was handed to the modem; an instant refusal sends nothing */
     int csq;           /**< signal quality, 0..31 (99 = not measurable) */
     int reg;           /**< the registration the text went out under: 1 home, 5 roaming */
-    char step[12];     /**< the step that failed (sim, register, number, cmgf, cmgs, cmgl, delete); "" when none */
+    char step[12];     /**< the step that failed (sim, register, service, number, cmgf, cmgs, cmgl, delete); "" when none */
 } gsm_sms_result_t;
 
 /**

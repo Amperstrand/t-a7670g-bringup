@@ -38,9 +38,10 @@ Exit status: 0 PASS, 1 FAIL or SKIP (nothing proven: a SKIP names its reason),
 2 the run could not start, 3 the board was not restored.
 
 tools/sms_loopback.json says where the image and the evidence of this
-project live. The script itself is one file with one content in every
-project that has the modem layer; Hyttestyring's conformance report compares
-the copies.
+project live, and for the Rust port how cargo builds the image (espflash
+puts it on the board; see rust_recipe). The script itself is one file with
+one content in every project that has the modem layer; Hyttestyring's
+conformance report compares the copies.
 """
 
 import argparse
@@ -51,6 +52,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -79,8 +81,8 @@ READY_LINE = "SMS_LOOPBACK READY"
 MODEM_LINE = "SMS_LOOPBACK MODEM ok"
 RESULT_LINE = re.compile(r"SMS_LOOPBACK RESULT (\w+) ([^\r\n]*)")
 # The names of the metrics are those of Hyttestyring's hardware-test catalog.
-ROW_ORDER = ("round_trip", "deleted", "sent", "to_own", "step", "ms", "ri_pulses", "tries", "csq",
-             "reg")
+ROW_ORDER = ("round_trip", "deleted", "sent", "to_own", "step", "ms", "ri_pulses", "tries",
+             "attempts", "csq", "reg")
 
 # The shapes Hyttestyring's tools/pii_scan.py flags in tracked files.
 PHONE = re.compile(r"(?<![\w.+-])\+?\d{8,}(?!\w|\.\d)")
@@ -242,10 +244,10 @@ def selftest():
     assert redact("call %s now" % ("4712" "345678")) == "call <PHONE> now"
     verdict, fields = parse_result("boot text\r\nSMS_LOOPBACK RESULT PASS step=- sent=yes "
                                    "round_trip=yes deleted=yes to_own=yes wait_ms=3120 "
-                                   "ri_pulses=1 tries=2 csq=21 reg=1 err=ESP_OK\r\nmore\r\n")
+                                   "ri_pulses=1 tries=2 attempts=1 csq=21 reg=1 err=ESP_OK\r\nmore\r\n")
     assert verdict == "PASS" and fields["wait_ms"] == "3120" and fields["ri_pulses"] == "1"
     assert metrics(fields) == "round_trip=yes deleted=yes sent=yes to_own=yes ms=3120 " \
-                              "ri_pulses=1 tries=2 csq=21 reg=1"
+                              "ri_pulses=1 tries=2 attempts=1 csq=21 reg=1"
     verdict, fields = parse_result("SMS_LOOPBACK RESULT FAIL step=cmgs sent=no round_trip=no "
                                    "deleted=no wait_ms=0 ri_pulses=0 tries=0 csq=99 reg=0 "
                                    "err=ESP_FAIL")
@@ -437,7 +439,10 @@ def restore_board(port, backup, log):
 
 
 def build(manifest, log):
-    """Build the image; the ESP-IDF environment is activated when asked for."""
+    """Build the image. The C projects build with idf.py, in the ESP-IDF
+    environment when the manifest asks for it; the Rust port has its own recipe."""
+    if manifest["build"] == "cargo":
+        return rust_build(manifest, log)
     command = list(manifest["build"])
     if manifest.get("idf"):
         command = ["bash", "-c", '. "$1" >/dev/null 2>&1 && shift && exec "$@"', "bash",
@@ -450,6 +455,67 @@ def build(manifest, log):
                               stdout=handle, stderr=subprocess.STDOUT).returncode
     if code != 0:
         raise Stop("the build failed (exit %d), nothing was flashed: %s" % (code, log))
+
+
+def rust_recipe(manifest):
+    """The app directory, the environment and the command of the Rust port's
+    build: the recipe of t-a7670g-tollgate docs/RUST-PORT-T7670.md with the
+    paths of this checkout. cargo uses its own ESP-IDF under .embuild, the
+    xtensa compiler is on PATH, and nothing else is - a leaked IDF or Python
+    path breaks embuild. The sdkconfig defaults go in as an absolute path: a
+    relative one is looked up at the workspace root."""
+    cargo = manifest["cargo"]
+    app = REPO / manifest["image_dir"]
+    triple = cargo["target"].replace("-", "_")
+    compilers = sorted((REPO / ".embuild/espressif/tools/xtensa-esp-elf").glob(
+        "*/xtensa-esp-elf/bin"))
+    cargo_bin = shutil.which("cargo")
+    if not compilers or not cargo_bin:
+        raise Stop("the Rust port builds with cargo and the compiler under %s/.embuild: "
+                   "build the firmware once first" % REPO)
+    tools = compilers[-1]
+    env = {
+        "HOME": os.path.expanduser("~"),
+        "PATH": "%s:%s:/usr/bin:/bin" % (os.path.dirname(cargo_bin), tools),
+        "CARGO_WORKSPACE_DIR": str(REPO),
+        "ESP_IDF_SYS_ROOT_CRATE": cargo["root_crate"],
+        "ESP_IDF_SDKCONFIG_DEFAULTS": str(app / cargo["sdkconfig_defaults"]),
+        "CC_" + triple: str(tools / "xtensa-esp32-elf-gcc"),
+        "AR_" + triple: str(tools / "xtensa-esp32-elf-ar"),
+        "RUSTFLAGS": "--cfg espidf_time64 -Zunstable-options -C panic=immediate-abort",
+        "CARGO_TARGET_" + triple.upper() + "_LINKER": "ldproxy",
+    }
+    command = ["cargo", "+esp", "build", "--target", cargo["target"], "--no-default-features",
+               "--features", cargo["features"], "--bin", cargo["bin"]]
+    return app, env, command
+
+
+def rust_build(manifest, log):
+    """Build the image of the Rust port with the recipe above."""
+    app, env, command = rust_recipe(manifest)
+    print("sms_loopback: building (%s) ..." % " ".join(command))
+    with open(log, "w", encoding="utf-8") as handle:
+        handle.write("$ " + " ".join(command) + "\n")
+        handle.flush()
+        code = subprocess.run(command, cwd=app, env=env, stdout=handle,
+                              stderr=subprocess.STDOUT).returncode
+    if code != 0:
+        raise Stop("the build failed (exit %d), nothing was flashed: %s" % (code, log))
+
+
+def rust_image(manifest):
+    """The built image of the Rust port, where cargo put it
+    (CARGO_TARGET_DIR, or what .cargo/config.toml says)."""
+    app, env, _ = rust_recipe(manifest)
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"],
+                         cwd=app, env=env, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise Stop("cargo metadata failed: %s" % out.stderr.strip()[-200:])
+    image = (Path(json.loads(out.stdout)["target_directory"]) / manifest["cargo"]["target"] /
+             "debug" / manifest["cargo"]["bin"])
+    if not image.is_file():
+        raise Stop("no image at %s: build it first" % image)
+    return image
 
 
 def flash_args(image_dir):
@@ -476,9 +542,9 @@ def flash_project(manifest, port, log):
         return esptool(port, "--before", "default-reset", "--after", "no-reset",
                        "write-flash", *entries, log=log) == 0
     if kind == "espflash":
-        image = str(image_dir / manifest["image"])
-        return log_command(["espflash", "flash", "--port", port, "--after", "no-reset", image],
-                           log) == 0
+        image = str(rust_image(manifest))
+        return log_command(["espflash", "flash", "--non-interactive", "--port", port,
+                            "--after", "no-reset", image], log) == 0
     raise Stop("unknown flash method %r in %s" % (kind, MANIFEST_PATH.name))
 
 
@@ -561,11 +627,11 @@ def run_on_board(port, number, timeout_s):
         console.close()
 
 
-def evidence_paths(manifest, label):
+def evidence_paths(manifest, label, evidence_dir=None):
     day = datetime.date.today().isoformat()
     name = "%s-%s%s" % (manifest.get("evidence_prefix", "sms-loopback"), day,
                         "-" + label if label else "")
-    directory = (REPO / manifest.get("evidence_dir", "evidence")).resolve()
+    directory = Path(evidence_dir or (REPO / manifest.get("evidence_dir", "evidence"))).resolve()
     return directory / (name + ".log"), directory / (name + ".jsonl")
 
 
@@ -581,6 +647,9 @@ def main(argv):
     parser.add_argument("--no-build", action="store_true", help="flash what is built already")
     parser.add_argument("--force-budget", action="store_true",
                         help="run although a ledger is full: a decision, not a default")
+    parser.add_argument("--evidence-dir",
+                        help="where the evidence goes; else the directory of the manifest "
+                             "(a checkout that is no sibling of t-a7670g-tollgate needs this)")
     parser.add_argument("--selftest", action="store_true", help="the logic without a board")
     args = parser.parse_args(argv)
 
@@ -602,7 +671,7 @@ def main(argv):
         manifest = load_manifest()
         project = manifest.get("project", REPO.name)
         port = find_port(args.port)
-        log_path, rows_path = evidence_paths(manifest, args.label)
+        log_path, rows_path = evidence_paths(manifest, args.label, args.evidence_dir)
         if log_path.exists() or rows_path.exists():
             raise Stop("%s exists: a further run today takes --label" % log_path.name)
         busy = port_busy(port)

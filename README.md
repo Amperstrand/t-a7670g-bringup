@@ -40,7 +40,7 @@ Full details and caveats in [`docs/HARDWARE.md`](docs/HARDWARE.md).
 |---|---|---|
 | [`examples/01-basic-ap`](examples/01-basic-ap) | WiFi access point only — no modem code at all | **hardware-verified 2026-11-29** (client association + DHCP + ping) |
 | [`examples/02-ap-lte-relay`](examples/02-ap-lte-relay) | WiFi AP + LTE PPP upstream + NAPT relay: clients of the AP reach the internet through the SIM | **hardware-verified 2026-08-08, re-verified 2026-11-29** (LTE registration, PPP IP, NAPT, HTTP through the SIM) |
-| [`examples/03-sms-loopback`](examples/03-sms-loopback) | SMS loopback through the modem layer: the board texts a number and reads the text back from the SIM — opt-in hardware test, one real SMS per run | **hardware-verified 2026-12-05** (text back after 9.2 s, RI pulse on GPIO33, deleted again) |
+| [`examples/03-sms-loopback`](examples/03-sms-loopback) | SMS loopback through the modem layer: the board texts a number and reads the text back from the SIM — opt-in hardware test, one real SMS per run | **hardware-verified 2026-12-06** (text back after 8.2 s, RI pulse on GPIO33, deleted again) |
 
 Every example carries a `README.md` and an `expected.json` — a
 machine-readable list of the observations that define a successful run.

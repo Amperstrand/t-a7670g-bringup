@@ -52,11 +52,11 @@ static void print_result(const gsm_sms_result_t *r, esp_err_t err)
     const bool pass = err == ESP_OK && r->round_trip && r->deleted;
     const char *verdict = pass ? "PASS" : err == ESP_ERR_NOT_FOUND ? "SKIP" : "FAIL";
     printf("SMS_LOOPBACK RESULT %s step=%s sent=%s round_trip=%s deleted=%s to_own=%s "
-           "wait_ms=%d ri_pulses=%d tries=%d csq=%d reg=%d err=%s\n",
+           "wait_ms=%d ri_pulses=%d tries=%d attempts=%d csq=%d reg=%d err=%s\n",
            verdict, r->step[0] ? r->step : "-",
            r->sent ? "yes" : "no", r->round_trip ? "yes" : "no",
            r->deleted ? "yes" : "no", r->to_own ? "yes" : "no",
-           r->wait_ms, r->ri_pulses, r->tries, r->csq, r->reg, esp_err_to_name(err));
+           r->wait_ms, r->ri_pulses, r->tries, r->attempts, r->csq, r->reg, esp_err_to_name(err));
     fflush(stdout);
 }
 
