@@ -368,7 +368,6 @@ esp_err_t gsm_power_off(void)
     s_ppp_got_ip = false;
     return ESP_OK;
 }
-
 /* ---- SMS loopback (opt-in hardware test) --------------------------------
  * The board texts a number and reads the text back from the SIM: one real
  * SMS leaves the SIM per run. Command mode only: call it after gsm_init()
@@ -458,6 +457,66 @@ static bool sms_sim_ready(uint32_t timeout_ms)
     return false;
 }
 
+/* True when the modem's SMS service answers a query. Right after a slow
+ * registration it can still be off, and AT+CMGS is refused at once then.
+ * *service is the first number of the answer, -2 when that field is empty.
+ * The answer holds small numbers only, so its first line may be logged. */
+static bool sms_service_ready(int *service, uint32_t timeout_ms)
+{
+    static char resp[SMS_RESP_SIZE];
+    const int64_t t0 = esp_timer_get_time();
+    while (esp_timer_get_time() - t0 < (int64_t)timeout_ms * 1000) {
+        if (sms_at("AT+CSMS?", resp, 3000) == ESP_OK) {
+            const char *line = strstr(resp, "+CSMS:");
+            if (line) {
+                if (!sms_int_after(line + 6, 0, service)) *service = -2;   /* past "+CSMS:" */
+                ESP_LOGI(TAG, "AT+CSMS? answered %.24s", line);
+                return true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    ESP_LOGW(TAG, "AT+CSMS? was not answered within %u ms", (unsigned)timeout_ms);
+    return false;
+}
+
+/* Milliseconds from step `from` to step `to`; 0 when `from` never ran. */
+static int sms_span(const int64_t *at, int from, int to)
+{
+    if (!at[from]) return 0;
+    return (int)(((at[to] ? at[to] : at[6]) - at[from]) / 1000);
+}
+
+/* Why the modem refused the text: its own error report, and the state it is
+ * in. Numbers and the modem's wording only - nothing personal. */
+static void sms_log_refusal(void)
+{
+    static char resp[SMS_RESP_SIZE];
+    int stat = -1, used = -1, total = -1, cmgf = -1;
+    const bool ceer = sms_at("AT+CEER", resp, 3000) == ESP_OK;
+    if (ceer) {
+        const char *p = strstr(resp, "+CEER:");
+        ESP_LOGW(TAG, "AT+CEER: %.90s", p ? p + 7 : "(empty)");
+    }
+    if (sms_at("AT+CEREG?", resp, 3000) == ESP_OK) {
+        const char *line = strstr(resp, "+CEREG:");
+        if (line) sms_int_after(line, 1, &stat);
+    }
+    if (sms_at("AT+CPMS?", resp, 3000) == ESP_OK) {
+        const char *line = strstr(resp, "+CPMS:");
+        if (line) {
+            sms_int_after(line, 1, &used);
+            sms_int_after(line, 2, &total);
+        }
+    }
+    if (sms_at("AT+CMGF?", resp, 3000) == ESP_OK) {
+        const char *line = strstr(resp, "+CMGF:");
+        if (line) sms_int_after(line, 0, &cmgf);
+    }
+    ESP_LOGW(TAG, "text refused: error_report=%d cereg_stat=%d text_mode=%d sim_messages_used=%d of %d",
+             ceer, stat, cmgf, used, total);
+}
+
 /* Counts RI pulses from here on; false when the pin cannot be watched. */
 static bool sms_ri_listen(void)
 {
@@ -523,8 +582,12 @@ esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out)
     bool ri = false;
     esp_err_t err = ESP_FAIL;
     int slot = -1;
+    int service = -1;     /* the SMS service the modem reports; -1 = it did not answer */
+    /* When each step began: the log line at the end says how long they took. */
+    int64_t at[7] = {0};
 
     memset(out, 0, sizeof(*out));
+    at[0] = esp_timer_get_time();
     strcpy(out->step, "init");
     out->ri_pulses = -1;
     if (!s_initialized || !s_dce) return ESP_ERR_INVALID_STATE;
@@ -532,18 +595,29 @@ esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out)
         strcpy(out->step, "ppp-up");
         return ESP_ERR_INVALID_STATE;
     }
-    if (number && number[0] && !sms_number_ok(number)) return ESP_ERR_INVALID_ARG;
+    if (number && number[0] && !sms_number_ok(number)) {
+        strcpy(out->step, "number");
+        return ESP_ERR_INVALID_ARG;
+    }
 
     /* The modem has just booted: the SIM needs a few seconds before it
      * answers, and the number is asked for once the network is joined. */
     strcpy(out->step, "sim");
     if (!sms_sim_ready(30000)) goto done;
+    at[1] = esp_timer_get_time();
 
     strcpy(out->step, "register");
     if (!sms_wait_registered(&out->reg, SMS_REGISTER_MS)) goto done;
+    at[2] = esp_timer_get_time();
 
     esp_modem_get_signal_quality(s_dce, &rssi, &ber);
     out->csq = rssi;
+
+    /* Registered is not yet "can text": measured on this board, a text asked
+     * for right after a slow registration is refused at once. Waited for,
+     * not required - a modem that does not know the query still gets asked. */
+    strcpy(out->step, "service");
+    sms_service_ready(&service, 30000);
 
     if (!(number && number[0])) {
         strcpy(out->step, "number");
@@ -571,22 +645,36 @@ esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out)
     snprintf(text, sizeof(text), "SMS loopback %08lx", (unsigned long)esp_random());
 
     ri = sms_ri_listen();
-    const int64_t t0 = esp_timer_get_time();
+    at[3] = esp_timer_get_time();
 
     strcpy(out->step, "cmgs");
-    if (esp_modem_send_sms(s_dce, dest, text) != ESP_OK) goto done;
+    for (out->attempts = 1; ; out->attempts++) {
+        const int64_t began = esp_timer_get_time();
+        err = esp_modem_send_sms(s_dce, dest, text);
+        if (err == ESP_OK) break;
+        /* Refused at once: nothing left the SIM, so asking again is free. A
+         * slow answer or a timeout may have carried the text: not retried. */
+        const bool at_once = err == ESP_FAIL && esp_timer_get_time() - began < 1500000;
+        if (!at_once || out->attempts >= 5) {
+            sms_log_refusal();
+            goto done;
+        }
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
     out->sent = true;
+    err = ESP_FAIL;     /* from here on a failure is a failure again */
+    at[4] = esp_timer_get_time();
 
     /* The listing is cut to what the C API returns, so a long one may not
      * reach the text: the slots it names are read one by one instead. */
     strcpy(out->step, "cmgl");
-    while (esp_timer_get_time() - t0 < (int64_t)SMS_BACK_MS * 1000) {
+    while (esp_timer_get_time() - at[4] < (int64_t)SMS_BACK_MS * 1000) {
         out->tries++;
         if (sms_at("AT+CMGL=\"REC UNREAD\"", resp, 5000) == ESP_OK) {
             const char *body = strstr(resp, text);
-            const char *at = resp;
+            const char *from = resp;
             int named = 0, text_slot = -1;
-            for (const char *p; (p = strstr(at, "+CMGL: ")) != NULL; at = p + 7) {
+            for (const char *p; (p = strstr(from, "+CMGL: ")) != NULL; from = p + 7) {
                 int index = 0;
                 if (!sms_int_after(p + 7, 0, &index)) break;
                 named++;
@@ -605,11 +693,12 @@ esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out)
         }
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
-    out->wait_ms = (int)((esp_timer_get_time() - t0) / 1000);
+    out->wait_ms = (int)((esp_timer_get_time() - at[4]) / 1000);
     if (slot < 0) goto done;
     out->round_trip = true;
 
     strcpy(out->step, "delete");
+    at[5] = esp_timer_get_time();
     {
         char cmd[24];
         snprintf(cmd, sizeof(cmd), "AT+CMGD=%d", slot);
@@ -618,13 +707,18 @@ esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out)
     err = out->deleted ? ESP_OK : ESP_FAIL;
 
 done:
+    at[6] = esp_timer_get_time();
     memset(own, 0, sizeof(own));
     if (err == ESP_OK) out->step[0] = '\0';
     out->ri_pulses = ri ? s_sms_ri_pulses : -1;
     if (ri) sms_ri_mute();
-    /* Counts and timings only: this line goes to the console log. */
-    ESP_LOGI(TAG, "SMS loopback: sent=%d back=%d deleted=%d wait_ms=%d slot=%d ri_pulses=%d csq=%d err=%s",
-             out->sent, out->round_trip, out->deleted, out->wait_ms, slot, out->ri_pulses, out->csq,
-             esp_err_to_name(err));
+    /* Counts and timings only: these lines go to the console log. */
+    ESP_LOGI(TAG, "SMS loopback: sent=%d back=%d deleted=%d wait_ms=%d slot=%d ri_pulses=%d "
+             "csq=%d service=%d attempts=%d err=%s",
+             out->sent, out->round_trip, out->deleted, out->wait_ms, slot, out->ri_pulses,
+             out->csq, service, out->attempts, esp_err_to_name(err));
+    ESP_LOGI(TAG, "steps ms: sim=%d register=%d ready=%d cmgs=%d back=%d delete=%d",
+             sms_span(at, 0, 1), sms_span(at, 1, 2), sms_span(at, 2, 3),
+             sms_span(at, 3, 4), sms_span(at, 4, 5), sms_span(at, 5, 6));
     return err;
 }

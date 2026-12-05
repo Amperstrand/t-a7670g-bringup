@@ -1,0 +1,26 @@
+# project: c-bringup
+# utc: 2026-12-05T23:14:01+00:00
+# number: <number>, removed below
+# the boot log before app_main is left out: sizes and addresses only
+ets Jul 29 2019 12:21:46
+rst:0x1 (POWERON_RESET),boot:0x12 (SPI_FAST_FLASH_BOOT)
+I (382) main_task: Calling app_main()
+SMS_LOOPBACK READY
+I (389) gsm_upstream: === GSM Init: APN=telia, TX=26 RX=27 baud=921600 ===
+I (395) gsm_upstream: Board power ON (GPIO12 HIGH)
+I (5200) gsm_upstream: Power sequence complete, waiting for modem boot...
+I (13201) gsm_upstream: Phase 1: Connecting at 115200 to set modem baud to 921600
+I (13202) uart: queue free spaces: 30
+I (13213) gsm_upstream: Modem synced at 115200, switching to 921600
+I (14926) gsm_upstream: Phase 2: Connecting at 921600 baud
+I (14927) uart: queue free spaces: 30
+I (14932) gsm_upstream: Modem sync OK (attempt 1)
+I (14932) gsm_upstream: GSM modem initialized
+SMS_LOOPBACK MODEM ok
+I (14966) gsm_upstream: AT+CSMS? answered +CSMS: 0,1,1,1
+I (14980) gpio: GPIO[33]| InputEn: 1| OutputEn: 0| OpenDrain: 0| Pullup: 1| Pulldown: 0| Intr:2 
+I (24429) gsm_upstream: SMS loopback: sent=1 back=1 deleted=1 wait_ms=8234 slot=2 ri_pulses=1 csq=21 service=0 attempts=1 err=ESP_OK
+I (24430) gsm_upstream: steps ms: sim=4 register=7 ready=31 cmgs=1150 back=8234 delete=62
+SMS_LOOPBACK RESULT PASS step=- sent=yes round_trip=yes deleted=yes to_own=no wait_ms=8234 ri_pulses=1 tries=5 attempts=1 csq=21 reg=1 err=ESP_OK
+
+RESULT PASS round_trip=yes deleted=yes sent=yes to_own=no ms=8234 ri_pulses=1 tries=5 attempts=1 csq=21 reg=1
