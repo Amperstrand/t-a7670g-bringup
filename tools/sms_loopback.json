@@ -1,0 +1,8 @@
+{
+  "project": "c-bringup",
+  "image_dir": "examples/03-sms-loopback",
+  "build": ["idf.py", "build"],
+  "idf": true,
+  "evidence_dir": "evidence",
+  "evidence_prefix": "sms-loopback"
+}

@@ -1,0 +1,43 @@
+{
+  "example": "03-sms-loopback",
+  "description": "SMS loopback through the modem layer: the board texts a number, reads the text back from the SIM and deletes it. Opt-in hardware test: one real SMS per run.",
+  "status": "hardware-verified 2026-12-05: text back on the SIM after 9.2 s, one pulse on RI (GPIO33), deleted again (evidence/sms-loopback-2026-12-05.log)",
+  "config": {
+    "apn_default": "telia",
+    "uart_baud": 921600,
+    "modem_ri_pin": 33,
+    "number": "never compiled in: given over the console by tools/sms_loopback.py (--to or ~/.config/hyttestyring/sms-recipient)"
+  },
+  "requirements": [
+    "data SIM inserted, PIN disabled, able to receive texts",
+    "LTE antenna attached (no antenna = RSSI 99 = no network)",
+    "the number to text, kept outside the repository"
+  ],
+  "expected_console_lines": [
+    "SMS_LOOPBACK READY",
+    "gsm_upstream: Board power ON (GPIO12 HIGH)",
+    "gsm_upstream: Modem sync OK (attempt N)",
+    "SMS_LOOPBACK MODEM ok",
+    "gpio: GPIO[33]| InputEn: 1| ...",
+    "gsm_upstream: SMS loopback: sent=1 back=1 deleted=1 ...",
+    "SMS_LOOPBACK RESULT PASS step=- sent=yes round_trip=yes deleted=yes ... err=ESP_OK"
+  ],
+  "expected_observations": {
+    "boot_to_modem_ok": "about 15 s from reset to SMS_LOOPBACK MODEM ok",
+    "round_trip": "the text is on the SIM again within seconds (9.2 s measured)",
+    "ring_indicator": "GPIO33 falls once when the text arrives",
+    "cleanup": "the text is deleted from the SIM again",
+    "no_send_without_command": "nothing is sent until the host sends the sms line"
+  },
+  "verify_with": [
+    "python3 tools/sms_loopback.py --to <number>: exit 0 and a PASS line",
+    "python3 tools/sms_loopback.py --selftest: the logic without a board",
+    "the runner leaves the board on the image it found (flash read back and compared)"
+  ],
+  "known_limits": [
+    "costs one real SMS and one network registration per run: by hand only, never a routine",
+    "AT+CMGL marks the messages it lists as read; only the test's own text is deleted",
+    "AT+CNUM gives no number on this SIM: the destination has to be given",
+    "the C API of esp_modem truncates a listing to 128 bytes; longer ones are read slot by slot"
+  ]
+}
