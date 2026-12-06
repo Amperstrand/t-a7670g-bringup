@@ -24,7 +24,7 @@ of the board:
 
     reset   the modem's reset pulse, then AT         one more registration
     data    PPP, a GET that must answer 204, AT     one data session
-    inbox   the SIM's own number, read back in Rust one real SMS
+    inbox   the same number, read back in Rust     one real SMS
 
 One run, in this order:
 
@@ -39,9 +39,10 @@ One run, in this order:
    modem is started once, by the console session that follows;
 5. opens the console - that opening is what boots the board, once - waits
    for the ready line, sends the line of every test in the order asked
-   ("sms <number>", or "sms" for the SIM's own number) and waits for each
-   result line;
-6. writes the redacted console log and the result rows as evidence;
+   ("sms <number>" or "inbox <number>"; bare, they text the SIM's own
+   number) and waits for each result line - five minutes, ten for `data`;
+6. writes the redacted console log as evidence first, then its result
+   lines and the result rows;
 7. puts the board back to the saved image and proves it by reading the flash
    again - also when a step above failed.
 
@@ -55,6 +56,7 @@ one content in every project that has the modem layer.
 """
 
 import argparse
+import ast
 import datetime
 import fcntl
 import glob
@@ -66,6 +68,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -87,6 +90,14 @@ CONSOLE_BAUD = 115200
 FLASH_BAUD = 460800
 READY_TIMEOUT_S = 30
 RESULT_TIMEOUT_S = 300
+# A test may need longer: `data` waits for the network as long as the C layer
+# does (sixty tries, eight seconds apart) before it can answer at all.
+TEST_TIMEOUT_S = {"data": 600}
+
+
+def test_timeout(test):
+    """Seconds a test gets for its result line."""
+    return TEST_TIMEOUT_S.get(test, RESULT_TIMEOUT_S)
 READY_LINE = "SMS_LOOPBACK READY"
 MODEM_LINE = "SMS_LOOPBACK MODEM ok"
 # The tests an image can answer, one console line each: the line the host
@@ -99,6 +110,8 @@ TESTS = {
     "data": ("data", "DATA RESULT", "data", (1, 0)),
     "reset": ("reset", "MODEM_RESET RESULT", "modem_reset", (1, 0)),
 }
+# The tests that send a real SMS: they take the number, when there is one.
+SMS_TESTS = tuple(test for test in TESTS if TESTS[test][3][1])
 RESULT_LINES = {name: re.compile(re.escape(test[1]) + r" (\w+) ([^\r\n]*)")
                 for name, test in TESTS.items()}
 # The metrics of a row, in a fixed order, bad news first. The names of the
@@ -308,6 +321,23 @@ def spent(started, runs, modem_ok):
     return ops, sms
 
 
+def shadowed_names():
+    """["function:name", ...] where a function of this file assigns a local
+    that is the name of a function of this file: the local hides it from
+    the function's first line on. Such a local cost two boots on the board:
+    the session ran, and its result lines never reached a file."""
+    tree = ast.parse(Path(__file__).read_text())
+    functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+    found = []
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        hidden = {inner.id for inner in ast.walk(node)
+                  if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store)} & functions
+        found.extend("%s:%s" % (node.name, name) for name in sorted(hidden))
+    return sorted(found)
+
+
 def selftest():
     number = "+" + "1202" + "5550123"
     assert redact('AT+CMGS=" %s " ok %s' % (number, number[1:]), number) == \
@@ -413,6 +443,7 @@ def selftest():
     assert spent(["sms", "inbox"], [{"test": "sms", "fields": {"sent": "no"}}], False) == (0, 1)
     assert spent(["reset"], [], True) == (2, 0)
     assert spent([], [], True) == (1, 0) and spent([], [], False) == (0, 0)
+    assert test_timeout("data") >= 60 * 8 + 60 and test_timeout("inbox") == RESULT_TIMEOUT_S
 
     # a session on a board that answers from a script: the real waiting runs on it
     class FakeConsole(Console):
@@ -481,10 +512,24 @@ def selftest():
     assert lines == [("sms", "PASS round_trip=yes deleted=yes sent=yes to_own=yes ms=3120 "
                               "ri_pulses=1 tries=2 attempts=1 csq=21 reg=1")], lines
     assert [row["test"] for row in out] == ["modem", "sms_loop"] and out[0]["verdict"] == "PASS"
+    # what follows a session, on a script: the lines, the files, the verdict
+    with tempfile.TemporaryDirectory() as folder:
+        log, rows_file = Path(folder) / "x.log", Path(folder) / "x.jsonl"
+        log.write_text("# head\n", encoding="utf-8")
+        lines, proven = conclude(["reset"], on_a_board(answers, ["reset"]), log, rows_file, "t", "network")
+        assert proven and lines == [("reset", "PASS at_after=ok csq=21 ms=9123")], (lines, proven)
+        written = log.read_text(encoding="utf-8")
+        assert written == "# head\nRESULT reset PASS at_after=ok csq=21 ms=9123\n", written
+        assert [json.loads(one)["test"] for one in rows_file.read_text(encoding="utf-8").splitlines()] == \
+            ["modem_reset"]
+        half = on_a_board({"reset": answers["reset"]}, ["reset", "data"])
+        lines, proven = conclude(["reset", "data"], half, log, rows_file, "t", "network")
+        assert not proven and len(lines) == 2 and log.read_text(encoding="utf-8").count("RESULT ") == 3
     short, long = "4712" "3456", "4712" "3456" "7890" "123"
     assert NUMBER.fullmatch("+" + short) and NUMBER.fullmatch(long)
     assert not NUMBER.fullmatch("+" + short + long) and not NUMBER.fullmatch("+" + short[:4])
     assert not NUMBER.fullmatch("+" + short + "a") and not NUMBER.fullmatch("+" + short[:4] + " 1")
+    assert not shadowed_names(), "functions hidden by locals: %s" % ", ".join(shadowed_names())
     print("sms_loopback: selftest OK")
     return 0
 
@@ -681,6 +726,11 @@ def rust_recipe(manifest):
 def rust_build(manifest, log):
     """Build the image of the Rust port with the recipe above."""
     app, env, command = rust_recipe(manifest)
+    # cargo does not look under components/ on its own: the build script of
+    # esp-idf-sys runs again only when something it watches changes, and the
+    # sdkconfig defaults are. Their touched copy costs a configure step and
+    # builds what changed; without it the image keeps the C of the build before.
+    os.utime(app / manifest["cargo"]["sdkconfig_defaults"], None)
     print("sms_loopback: building (%s) ..." % " ".join(command))
     with open(log, "w", encoding="utf-8") as handle:
         handle.write("$ " + " ".join(command) + "\n")
@@ -789,11 +839,12 @@ class Console:
         self.port.close()
 
 
-def run_on_board(port, number, tests, timeout_s):
+def run_on_board(port, number, tests, timeout_s=None):
     """The session on the board: {runs, started, text, modem_ok, problem,
     step}. `runs` holds {test, verdict, fields} for every test that answered,
     in the order asked, and `started` every test whose line went out. The
-    number goes over the line; nothing here prints it."""
+    number goes over the line; nothing here prints it. `timeout_s` is what
+    every test gets; without it each test gets its own (test_timeout)."""
     out = {"runs": [], "started": [], "text": "", "modem_ok": False, "problem": None,
            "step": "console"}
     console = Console(port)
@@ -802,18 +853,20 @@ def run_on_board(port, number, tests, timeout_s):
             out["problem"] = "the image did not say %s within %d s" % (READY_LINE, READY_TIMEOUT_S)
             return out
         for test in tests:
-            command = "sms " + number if test == "sms" and number else TESTS[test][0]
+            # the SMS tests text the number when there is one: else the SIM's own
+            command = "%s %s" % (test, number) if test in SMS_TESTS and number else TESTS[test][0]
             console.send(command)
             out["started"].append(test)
+            limit = timeout_s if timeout_s is not None else test_timeout(test)
             try:
-                found = console.wait_result(timeout_s, test, len(console.text))
+                found = console.wait_result(limit, test, len(console.text))
             except Crash as crash:
                 out["step"] = "crash"
                 out["problem"] = "the image went down (%s)" % crash
                 return out
             if not found:
                 out["step"] = test
-                out["problem"] = "no %s line within %g s" % (TESTS[test][1], timeout_s)
+                out["problem"] = "no %s line within %g s" % (TESTS[test][1], limit)
                 return out
             out["runs"].append({"test": test, "verdict": found[0], "fields": found[1]})
         console.drain(1)
@@ -866,11 +919,33 @@ def evidence_paths(manifest, label, evidence_dir=None):
 # ---- the run --------------------------------------------------------------
 
 
+def conclude(tests, board, log_path, rows_path, ts, number_source):
+    """The result lines of a session: appended to the evidence log under the
+    console text, and their rows in the evidence rows file. Returns the
+    lines as (test, text) pairs, and whether every test passed."""
+    lines, evidence = report(tests, board, ts, number_source)
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write("".join("RESULT %s %s\n" % line for line in lines))
+    with open(rows_path, "w", encoding="utf-8") as handle:
+        for row in evidence:
+            handle.write(json.dumps(row) + "\n")
+    done = [one["test"] for one in board["runs"]]
+    proven = (not board["problem"] and done == tests
+              and all(one["verdict"] == "PASS" for one in board["runs"]))
+    return lines, proven
+
+
 def main(argv):
+    hidden = shadowed_names()
+    if hidden:
+        print("sms_loopback: a local hides a function of this file (%s): fix tools/sms_loopback.py first"
+              % ", ".join(hidden), file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(
         description="The hardware tests of the modem layer, on the board: the SMS loopback "
                     "by default, which costs one real SMS and one network registration.")
-    parser.add_argument("--to", help="text this number instead of the SIM's own (NUMBER_FILE else)")
+    parser.add_argument("--to", help="the number the SMS tests text (sms, inbox): --to, else "
+                                      "NUMBER_FILE, else the SIM's own")
     parser.add_argument("--port", help="the serial port; else the one CH343 board")
     parser.add_argument("--label", help="a suffix for the evidence files of a further run today")
     parser.add_argument("--test", action="append", choices=list(TESTS), metavar="NAME",
@@ -937,7 +1012,7 @@ def main(argv):
             if not flash_project(manifest, port, esptool_log):
                 raise Stop("flashing failed: %s" % esptool_log)
             print("sms_loopback: flashed; the board boots once")
-            board = run_on_board(port, number, tests, RESULT_TIMEOUT_S)
+            board = run_on_board(port, number, tests)
         finally:
             print("sms_loopback: putting %s back ..." % backup.name)
             try:
@@ -952,28 +1027,28 @@ def main(argv):
             return 3
         return 2
 
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    number_source = "network" if number is None else "argument" if args.to else "file"
+    header = ["# project: %s" % project, "# utc: %s" % ts,
+              "# tests: %s" % ", ".join(tests),
+              "# number: %s" % ("<number>, removed below" if number else
+                                "the SIM's own, read from the modem at run time"),
+              "# the boot log before app_main is left out: sizes and addresses only"]
+    # What the board said goes to disk first: whatever else fails below, the
+    # session is on record. Its result lines follow below the console text.
+    said = redact(console_evidence(board["text"]), number)
+    log_path.write_text("\n".join(header) + "\n" + said + ("" if said.endswith("\n") else "\n"),
+                        encoding="utf-8")
+
     used_ops, used_sms = spent(board["started"], board["runs"], board["modem_ok"])
     if used_ops:
         save_list(LEDGER_DIR / "budget.json", "ops", ops + [time.time()] * used_ops)
     if used_sms:
         save_list(LEDGER_DIR / "sms.json", "sent", sent + [time.time()] * used_sms)
 
-    ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    number_source = "network" if number is None else "argument" if args.to else "file"
-    lines, evidence = report(tests, board, ts, number_source)
+    lines, proven = conclude(tests, board, log_path, rows_path, ts, number_source)
     if board["problem"]:
         print("sms_loopback: %s" % board["problem"])
-
-    report = ["# project: %s" % project, "# utc: %s" % ts,
-              "# tests: %s" % ", ".join(tests),
-              "# number: %s" % ("<number>, removed below" if number else
-                                "the SIM's own, read from the modem at run time"),
-              "# the boot log before app_main is left out: sizes and addresses only"]
-    log_path.write_text("\n".join(report) + "\n" + redact(console_evidence(board["text"]), number) +
-                        "".join("RESULT %s %s\n" % line for line in lines), encoding="utf-8")
-    with open(rows_path, "w", encoding="utf-8") as handle:
-        for row in evidence:
-            handle.write(json.dumps(row) + "\n")
 
     for test, text in lines:
         print("%s %s" % (TESTS[test][1], text))
@@ -982,8 +1057,6 @@ def main(argv):
         print(restore_hint(port, backup))
         return 3
     print("sms_loopback: the board runs %s again (read back and compared)" % backup.name)
-    proven = (not board["problem"] and done == tests
-              and all(one["verdict"] == "PASS" for one in runs))
     return 0 if proven else 1
 
 
