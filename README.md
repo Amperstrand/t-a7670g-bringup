@@ -119,9 +119,15 @@ the sibling projects need from the modem, as opt-in library code that
 nothing here calls: the SMS loopback (`gsm_sms_loopback()`), and - for the
 Rust port's own SMS logic - `gsm_at()`, `gsm_sms_send()`,
 `gsm_sms_sender_is_own()` and `gsm_modem_reset()`. Each is documented at
-its declaration in `gsm_upstream.h`. An AT answer is cut to
-`CONFIG_ESP_MODEM_C_API_STR_MAX` bytes (128 here); the answer buffers of
-the layer are 512, so a project may raise the setting up to there.
+its declaration in `gsm_upstream.h`. An answer of the C API's own
+`esp_modem_at()` is cut to `CONFIG_ESP_MODEM_C_API_STR_MAX` bytes (128
+here); the answer buffers of the layer are 512, so a project may raise
+the setting up to there. `gsm_at()` collects the whole answer instead,
+up to its buffer: that function hands back the last line alone, and a
+listing of messages is several lines. `gsm_modem_reset()` gives the modem
+the reset pulse of the power-on sequence and runs the baud handshake of
+the start again, since the modem boots at 115200 once more - proven on
+the board 2026-12-06 by the Rust port's `reset` test.
 
 ## Provenance
 
