@@ -81,8 +81,12 @@ A7670G on (as implemented in `gsm_upstream.c`):
 | 8 | wait for modem boot | 8000 ms |
 | 9 | AT sync (`esp_modem_sync`) retry loop | until OK (~14 s from cold) |
 
-Modem reset is **active LOW**. A stuck modem usually recovers with the
-reset pulse; a fully dark board usually needs power removal.
+The reset line is **active HIGH** and rests LOW (LilyGo's `MODEM_RESET_LEVEL`
+for this board): step 3 is the reset pulse, step 4 lets the modem run, and
+the modem answers only while the line is low. `gsm_upstream.c` sends the
+same pulse on its own in `modem_hard_reset()`, for a modem that stopped
+answering; no test has exercised that path on the bench yet. A fully dark
+board usually needs power removal.
 
 ## If the board goes dark
 

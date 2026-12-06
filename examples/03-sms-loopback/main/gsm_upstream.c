@@ -43,6 +43,12 @@ static bool s_ppp_got_ip = false;
 static EventGroupHandle_t s_ppp_event_group = NULL;
 #define PPP_CONNECTED_BIT  BIT0
 
+/* GSM #01: The tollgate MUST power on the A7670G modem using the following GPIO sequence:
+ * 1. Board power ON (GPIO12 HIGH)
+ * 2. Reset pulse: LOW (100ms) → HIGH (2600ms) → LOW
+ * 3. PWRKEY pulse: LOW → HIGH (1000ms) → LOW
+ * 4. Wait 8000ms for modem boot
+ */
 static void modem_power_on_pins(void)
 {
     /* Board power-on */
@@ -51,13 +57,16 @@ static void modem_power_on_pins(void)
     ESP_LOGI(TAG, "Board power ON (GPIO12 HIGH)");
     vTaskDelay(pdMS_TO_TICKS(500));
 
-    /* Full reset pulse: LOW(100ms) → HIGH(2600ms) → LOW (matches LilyGo) */
+    /* Full reset pulse: LOW(100ms) → HIGH(2600ms) → LOW (matches LilyGo).
+     * The reset line is active HIGH (MODEM_RESET_LEVEL in LilyGo's
+     * utilities.h for this board) and rests LOW: the modem answers only
+     * while the line is low. */
     gpio_set_direction(MODEM_RST, GPIO_MODE_OUTPUT);
-    gpio_set_level(MODEM_RST, 0);   /* Assert reset (active LOW) */
+    gpio_set_level(MODEM_RST, 0);   /* Idle: reset not asserted */
     vTaskDelay(pdMS_TO_TICKS(100));
-    gpio_set_level(MODEM_RST, 1);   /* Deassert reset */
-    vTaskDelay(pdMS_TO_TICKS(2600));
-    gpio_set_level(MODEM_RST, 0);   /* Normal state */
+    gpio_set_level(MODEM_RST, 1);   /* Assert reset (active HIGH) */
+    vTaskDelay(pdMS_TO_TICKS(RESET_PULSE_MS));
+    gpio_set_level(MODEM_RST, 0);   /* Deassert reset: the modem boots */
     vTaskDelay(pdMS_TO_TICKS(500));
 
     /* PWRKEY pulse: LOW → HIGH(1000ms) → LOW */
@@ -72,12 +81,15 @@ static void modem_power_on_pins(void)
     vTaskDelay(pdMS_TO_TICKS(8000));
 }
 
+/* The reset pulse of the power-on sequence, on its own: for a modem that
+ * stopped answering. HIGH resets the modem, LOW lets it run; the line
+ * must not be left HIGH, or the modem stays in reset. */
 static void modem_hard_reset(void)
 {
     ESP_LOGW(TAG, "Hard resetting modem...");
-    gpio_set_level(MODEM_RST, 0);
+    gpio_set_level(MODEM_RST, 1);   /* Assert reset (active HIGH) */
     vTaskDelay(pdMS_TO_TICKS(RESET_PULSE_MS));
-    gpio_set_level(MODEM_RST, 1);
+    gpio_set_level(MODEM_RST, 0);   /* Deassert reset: the modem boots */
     vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
@@ -103,6 +115,9 @@ static bool at_expect_ok(const char *cmd, uint32_t timeout_ms)
     return true;
 }
 
+/* GSM #01: The tollgate MUST verify modem communication by:
+ * 1. Sync at 115200 baud (AT sync, up to 20 retries)
+ */
 static bool at_wait_ready(int max_retries, int delay_ms)
 {
     for (int i = 0; i < max_retries; i++) {
@@ -259,7 +274,7 @@ esp_err_t gsm_connect(void)
         ESP_LOGI(TAG, "Signal: RSSI=%d (%d dBm), BER=%d", rssi, dbm, ber);
     }
 
-    /* Network registration */
+    /* GSM #01: The tollgate MUST wait for LTE registration before starting PPP: */
     bool registered = false;
     for (int i = 0; i < 60; i++) {
         memset(resp, 0, sizeof(resp));
@@ -294,6 +309,85 @@ esp_err_t gsm_connect(void)
     if (esp_modem_get_operator_name(s_dce, op_name, &op_act) == ESP_OK)
         ESP_LOGI(TAG, "Operator: %s (AcT=%d)", op_name, op_act);
 
+    /* #23 COPS-pin experiment: lock operator selection (manual, numeric)
+     * so the modem cannot silently re-select/roam — the suspected trigger
+     * behind the carrier-blackhole class (sibling-corroborated by the
+     * NR7101 Telia root cause). Sequence is bench-proven: direct COPS=1
+     * while registered returns no-OK on A7670M5 firmware (operation not
+     * allowed), so deregister first, then pin, then re-confirm
+     * registration. A failed pin falls back to automatic — the gate is
+     * never bricked. Raw responses are logged for evidence. */
+    if (s_config.cops_pin && s_config.cops_pin[0]) {
+        memset(resp, 0, sizeof(resp));
+        if (at_send("AT+COPS?", resp, sizeof(resp), 5000))
+            ESP_LOGI(TAG, "COPS before pin: %.80s", resp);
+        /* the modem echoes commands (ATE is on by default) and the raw AT
+         * capture treats the echo as the response — every write-command
+         * OK check false-fails. Kill the echo so the COPS write responses
+         * (and any +CME ERROR reason) become readable. */
+        at_send("ATE0", resp, sizeof(resp), 3000);
+        /* URCs from the deregister/pin dance (+CGEV PDN events) pollute the
+         * COPS=1 response and defeat the OK check — quiet them first */
+        at_expect_ok("AT+CGEREP=0", 3000);
+        memset(resp, 0, sizeof(resp));
+        at_send("AT+COPS=2", resp, sizeof(resp), 30000);
+        ESP_LOGI(TAG, "COPS deregister: %.40s", resp);
+        char cops_cmd[96];
+        snprintf(cops_cmd, sizeof(cops_cmd), "AT+COPS=1,2,\"%s\",7",
+                 s_config.cops_pin);
+        memset(resp, 0, sizeof(resp));
+        at_send(cops_cmd, resp, sizeof(resp), 120000);
+        ESP_LOGI(TAG, "COPS pin resp: %.60s", resp);
+        /* Decide on ground truth, not the OK parse: esp_modem's generic AT
+         * path often swallows the final OK/ERROR of write commands, so an
+         * OK-check would false-fail and the fallback below would UNDO a pin
+         * that actually took. Query the mode: 1 = manual lock engaged. */
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        memset(resp, 0, sizeof(resp));
+        bool pinned = false;
+        if (at_send("AT+COPS?", resp, sizeof(resp), 5000)) {
+            ESP_LOGI(TAG, "COPS after pin: %.80s", resp);
+            int mode = 0;
+            if (sscanf(resp, "+COPS: %d", &mode) == 1 && mode == 1)
+                pinned = true;
+        }
+        if (pinned) {
+            ESP_LOGW(TAG, "COPS PINNED to %s (mode=1 confirmed)",
+                     s_config.cops_pin);
+        } else {
+            ESP_LOGW(TAG, "COPS pin %s did not engage (mode still auto) "
+                     "— restoring automatic", s_config.cops_pin);
+            memset(resp, 0, sizeof(resp));
+            at_send("AT+COPS=0", resp, sizeof(resp), 60000);
+        }
+        /* the selection change may force re-registration: re-confirm
+         * before dialing PPP, so a pin failure is never mistaken for a
+         * dead modem downstream */
+        for (int i = 0; i < 60; i++) {
+            memset(resp, 0, sizeof(resp));
+            if (at_send("AT+CEREG?", resp, sizeof(resp), 3000)) {
+                int stat = 0;
+                if (sscanf(resp, "+CEREG: %*d,%d", &stat) == 1
+                    && (stat == 1 || stat == 5)) {
+                    ESP_LOGI(TAG, "LTE registered after COPS pin (stat=%d)",
+                             stat);
+                    break;
+                }
+            }
+            if (i == 59) {
+                ESP_LOGW(TAG, "no registration after COPS pin — last-ditch "
+                         "auto restore, PPP dial will surface it");
+                at_send("AT+COPS=0", resp, sizeof(resp), 60000);
+            }
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        /* ground truth: whatever the OK-parse said, the mode field says
+         * whether the lock actually took (1 = manual, 0 = automatic) */
+        memset(resp, 0, sizeof(resp));
+        if (at_send("AT+COPS?", resp, sizeof(resp), 5000))
+            ESP_LOGW(TAG, "COPS final: %.80s", resp);
+    }
+
     /* APN */
     esp_err_t apn_err = esp_modem_set_apn(s_dce, s_config.apn);
     if (apn_err != ESP_OK) {
@@ -309,7 +403,7 @@ esp_err_t gsm_connect(void)
     if (at_send("AT+CGPADDR=1", resp, sizeof(resp), 3000))
         ESP_LOGI(TAG, "PDP: %s", resp);
 
-    /* PPP mode */
+    /* GSM #01: The tollgate MUST enter PPP data mode: */
     ESP_LOGI(TAG, "Switching to PPP data mode...");
     xEventGroupClearBits(s_ppp_event_group, PPP_CONNECTED_BIT);
 
@@ -360,8 +454,16 @@ esp_err_t gsm_get_operator(char *buf, size_t buf_len)
 esp_err_t gsm_power_off(void)
 {
     ESP_LOGI(TAG, "Powering off modem...");
-    if (s_dce) esp_modem_power_down(s_dce);
-    vTaskDelay(pdMS_TO_TICKS(3000));
+    if (s_dce) {
+        esp_modem_set_mode(s_dce, ESP_MODEM_MODE_COMMAND);
+        esp_modem_destroy(s_dce);
+        s_dce = NULL;
+    }
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (s_ppp_netif) {
+        esp_netif_destroy(s_ppp_netif);
+        s_ppp_netif = NULL;
+    }
     gpio_set_level(BOARD_POWERON, 0);
     s_initialized = false;
     s_connected = false;

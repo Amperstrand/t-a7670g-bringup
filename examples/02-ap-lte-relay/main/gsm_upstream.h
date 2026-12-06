@@ -16,7 +16,7 @@ extern "C" {
  *   UART TX: GPIO26 (ESP → Modem)
  *   UART RX: GPIO27 (Modem → ESP)
  *   PWRKEY:  GPIO4
- *   RST:     GPIO5 (active LOW)
+ *   RST:     GPIO5 (active HIGH, rests LOW)
  *   DTR:     GPIO25
  *   Power:   GPIO12 (board power-on)
  */
@@ -24,11 +24,13 @@ typedef struct {
     int uart_tx_pin;        ///< ESP TX → Modem RX (default: GPIO26)
     int uart_rx_pin;        ///< ESP RX ← Modem TX (default: GPIO27)
     int pwrkey_pin;         ///< Power key (default: GPIO4)
-    int reset_pin;          ///< Reset (active LOW) (default: GPIO5)
+    int reset_pin;          ///< Reset (active HIGH) (default: GPIO5)
     int dtr_pin;            ///< Data Terminal Ready (default: GPIO25)
     int power_pin;          ///< Board power-on (default: GPIO12)
     int baud_rate;          ///< UART baud rate (default: 115200)
     const char *apn;        ///< Carrier APN (default: "telia")
+    const char *cops_pin;   ///< Operator lock, numeric MCCMNC (e.g. "24214");
+                            ///< NULL = automatic selection (#23 experiment)
     const char *pin;        ///< SIM PIN (default: "" = no PIN)
     int connect_timeout_ms; ///< Connection timeout (default: 60000)
 } gsm_config_t;
@@ -45,6 +47,7 @@ typedef struct {
     .power_pin = 12, \
     .baud_rate = 921600, \
     .apn = "telia", \
+    .cops_pin = NULL, \
     .pin = "", \
     .connect_timeout_ms = 60000, \
 }
@@ -130,6 +133,43 @@ esp_err_t gsm_get_operator(char *buf, size_t buf_len);
  * @return ESP_OK on success
  */
 esp_err_t gsm_power_off(void);
+
+/**
+ * @brief Result of gsm_sms_loopback()
+ *
+ * No personal data: the number that was texted is not part of it.
+ */
+typedef struct {
+    bool sent;         /**< the modem accepted the text (+CMGS) */
+    bool round_trip;   /**< the text came back and was read from the SIM */
+    bool deleted;      /**< the text was removed from the SIM again */
+    bool to_own;       /**< the text went to the SIM's own number, not a given one */
+    int wait_ms;       /**< from the send to the read */
+    int ri_pulses;     /**< falling edges on the RI pin since the send; -1 = not measured */
+    int tries;         /**< polls of the SIM it took to find the text */
+    int attempts;      /**< how often the text was handed to the modem; an instant refusal sends nothing */
+    int csq;           /**< signal quality, 0..31 (99 = not measurable) */
+    int reg;           /**< the registration the text went out under: 1 home, 5 roaming */
+    char step[12];     /**< the step that failed (sim, register, service, number, cmgf, cmgs, cmgl, delete); "" when none */
+} gsm_sms_result_t;
+
+/**
+ * @brief Text a number - the SIM's own by default - and read the text back
+ *
+ * A hardware test: writing and reading in one run.
+ *
+ * Costs one real SMS and needs command mode: after gsm_init() and before
+ * gsm_connect(), or after gsm_disconnect(). The text is deleted again when
+ * it was found. `number` is used for the send only and is never logged.
+ *
+ * @param number where the text goes, in international form; NULL or "" for
+ *        the number the network provisioned on the SIM (AT+CNUM)
+ * @param out the result
+ * @return ESP_OK when the text came back and was deleted, an error code and
+ *         `out->step` naming the step that failed otherwise; ESP_ERR_NOT_FOUND
+ *         with step "number" when the SIM has no number of its own: then pass one
+ */
+esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out);
 
 #ifdef __cplusplus
 }

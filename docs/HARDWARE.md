@@ -29,7 +29,7 @@ page: [`board.json`](../board.json).
 |---|---|---|
 | Modem UART TX (ESP → modem) | 26 | UART2 |
 | Modem UART RX (modem → ESP) | 27 | UART2 |
-| Modem reset | 5 | **active LOW** |
+| Modem reset | 5 | **active HIGH**, rests LOW |
 | Modem power key | 4 | pulse to power on/off |
 | Modem DTR | 25 | |
 | Board power on | 12 | hold HIGH to power the modem section |
