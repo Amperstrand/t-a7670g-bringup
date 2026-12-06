@@ -110,7 +110,18 @@ are edited in `examples/02-ap-lte-relay/main` and carried as copies, byte
 for byte, into `examples/03-sms-loopback` and into the sibling projects
 (`t-a7670g-tollgate`, `tollgate-s3-rs`). `python3 tools/gsm_upstream.py`
 compares every copy with that one; `python3 tools/gsm_upstream.py push`
-copies it over the rest.
+copies it over the rest. `tools/sms_loopback.py`, which runs the layer's
+hardware test from the host, is carried the same way: edited here in
+`tools/`, compared and pushed by the same tool.
+
+Besides the AP-to-LTE relay that example 02 uses, the layer carries what
+the sibling projects need from the modem, as opt-in library code that
+nothing here calls: the SMS loopback (`gsm_sms_loopback()`), and - for the
+Rust port's own SMS logic - `gsm_at()`, `gsm_sms_send()`,
+`gsm_sms_sender_is_own()` and `gsm_modem_reset()`. Each is documented at
+its declaration in `gsm_upstream.h`. An AT answer is cut to
+`CONFIG_ESP_MODEM_C_API_STR_MAX` bytes (128 here); the answer buffers of
+the layer are 512, so a project may raise the setting up to there.
 
 ## Provenance
 

@@ -21,6 +21,8 @@ Audience: AI coding agents working in this repo. Humans: start with
    `python3 tools/gsm_upstream.py` compares them, `python3
    tools/gsm_upstream.py push` copies the canonical one over the rest.
    Never fix a bug in a copy: it would not reach the others.
+   `tools/sms_loopback.py`, the host's runner of the layer's hardware
+   test, is carried the same way.
 
 ## Build / flash / monitor
 
