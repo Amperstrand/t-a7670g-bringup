@@ -34,6 +34,15 @@ static const char *TAG = "gsm_upstream";
 #define PWRKEY_PULSE_MS 1000
 #define RESET_PULSE_MS  2600
 
+/* The esp_modem C API cuts every answer to CONFIG_ESP_MODEM_C_API_STR_MAX
+ * bytes (128 unless a project asks for more) and writes that many into the
+ * caller's buffer whatever its size. The answer buffers of this file are
+ * all this large, so a project may raise the setting up to here: a longer
+ * setting needs longer buffers. */
+#define GSM_ANSWER_MAX  512
+_Static_assert(CONFIG_ESP_MODEM_C_API_STR_MAX <= GSM_ANSWER_MAX,
+               "enlarge GSM_ANSWER_MAX: the C API copies up to this many bytes");
+
 static gsm_config_t s_config;
 static esp_modem_dce_t *s_dce = NULL;
 static esp_netif_t *s_ppp_netif = NULL;
@@ -304,8 +313,9 @@ esp_err_t gsm_connect(void)
     }
 
     /* Operator */
-    char op_name[128] = {0};
+    static char op_name[GSM_ANSWER_MAX];
     int op_act = 0;
+    memset(op_name, 0, sizeof(op_name));
     if (esp_modem_get_operator_name(s_dce, op_name, &op_act) == ESP_OK)
         ESP_LOGI(TAG, "Operator: %s (AcT=%d)", op_name, op_act);
 
@@ -446,9 +456,17 @@ esp_err_t gsm_get_signal(int *rssi_out, int *ber_out)
 
 esp_err_t gsm_get_operator(char *buf, size_t buf_len)
 {
-    if (!s_dce) return ESP_FAIL;
+    static char name[GSM_ANSWER_MAX];
+    if (!s_dce || !buf || buf_len == 0) return ESP_FAIL;
+    memset(name, 0, sizeof(name));
     int act = 0;
-    return esp_modem_get_operator_name(s_dce, buf, &act);
+    esp_err_t err = esp_modem_get_operator_name(s_dce, name, &act);
+    /* the C API ignores buf_len: this does not */
+    size_t len = strnlen(name, sizeof(name) - 1);
+    if (len >= buf_len) len = buf_len - 1;
+    memcpy(buf, name, len);
+    buf[len] = '\0';
+    return err;
 }
 
 esp_err_t gsm_power_off(void)
@@ -470,6 +488,14 @@ esp_err_t gsm_power_off(void)
     s_ppp_got_ip = false;
     return ESP_OK;
 }
+
+esp_err_t gsm_modem_reset(void)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    if (s_connected) return ESP_ERR_INVALID_STATE;
+    modem_hard_reset();
+    return at_wait_ready(10, 2000) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
 /* ---- SMS loopback (opt-in hardware test) --------------------------------
  * The board texts a number and reads the text back from the SIM: one real
  * SMS leaves the SIM per run. Command mode only: call it after gsm_init()
@@ -480,15 +506,12 @@ esp_err_t gsm_power_off(void)
 #define SMS_REGISTER_MS 90000    /* the network must be joined by then */
 #define SMS_BACK_MS     90000    /* the text must be back on the SIM by then */
 #define SMS_SLOTS       30       /* storage slots looked at one by one */
-#define SMS_RESP_SIZE   256      /* at least CONFIG_ESP_MODEM_C_API_STR_MAX */
+#define SMS_RESP_SIZE   GSM_ANSWER_MAX   /* what the C API returns at most */
 
 #include <ctype.h>
 #include <stdio.h>
 #include "esp_random.h"
 #include "esp_timer.h"
-
-_Static_assert(CONFIG_ESP_MODEM_C_API_STR_MAX <= SMS_RESP_SIZE,
-               "enlarge SMS_RESP_SIZE: the C API copies up to this many bytes");
 
 static volatile int s_sms_ri_pulses = 0;
 
@@ -822,5 +845,97 @@ done:
     ESP_LOGI(TAG, "steps ms: sim=%d register=%d ready=%d cmgs=%d back=%d delete=%d",
              sms_span(at, 0, 1), sms_span(at, 1, 2), sms_span(at, 2, 3),
              sms_span(at, 3, 4), sms_span(at, 4, 5), sms_span(at, 5, 6));
+    return err;
+}
+
+/* ---- SMS and AT beyond the test ------------------------------------------
+ * The product's own SMS logic reads through gsm_at(): one AT command and
+ * the modem's answer. Command mode only, as above. Nothing here logs an
+ * answer or a number: an answer can hold personal data, so a caller logs
+ * shapes and counts, never the text.
+ */
+
+esp_err_t gsm_at(const char *cmd, char *resp, size_t resp_len, uint32_t timeout_ms)
+{
+    if (!cmd || !cmd[0] || !resp || resp_len < CONFIG_ESP_MODEM_C_API_STR_MAX)
+        return ESP_ERR_INVALID_ARG;
+    if (!s_initialized || !s_dce || s_connected) return ESP_ERR_INVALID_STATE;
+    memset(resp, 0, resp_len);
+    return esp_modem_at(s_dce, cmd, resp, (int)timeout_ms);
+}
+
+/* Two spellings of one number: a leading "+" and a leading "00" name the
+ * same one. */
+static bool sms_same_number(const char *a, const char *b)
+{
+    if (*a == '+') a++;
+    if (*b == '+') b++;
+    if (a[0] == '0' && a[1] == '0') a += 2;
+    if (b[0] == '0' && b[1] == '0') b += 2;
+    return strcmp(a, b) == 0;
+}
+
+bool gsm_sms_sender_is_own(const char *number)
+{
+    char own[24];
+    bool same = false;
+    if (number && sms_number_ok(number) && s_dce && !s_connected &&
+        sms_own_number(own, sizeof(own)))
+        same = sms_same_number(own, number);
+    memset(own, 0, sizeof(own));
+    return same;
+}
+
+esp_err_t gsm_sms_send(const char *number, const char *text)
+{
+    char own[24];
+    const char *dest = number;
+    int status = 0, service = -1;
+    esp_err_t err = ESP_FAIL;
+
+    if (!s_initialized || !s_dce) return ESP_ERR_INVALID_STATE;
+    if (s_connected) return ESP_ERR_INVALID_STATE;
+    if (!text || !text[0] || strlen(text) > 160) return ESP_ERR_INVALID_ARG;
+    if (number && number[0] && !sms_number_ok(number)) return ESP_ERR_INVALID_ARG;
+
+    /* The modem has just booted: the SIM needs a few seconds before it
+     * answers, and the number is asked for once the network is joined. */
+    if (!sms_sim_ready(30000)) return ESP_ERR_INVALID_STATE;
+    if (!sms_wait_registered(&status, SMS_REGISTER_MS)) return ESP_ERR_NOT_SUPPORTED;
+    /* Registered is not yet "can text": a text asked for right after a slow
+     * registration is refused at once. Waited for, not required. */
+    sms_service_ready(&service, 30000);
+
+    if (!(number && number[0])) {
+        for (int tries = 1; !sms_own_number(own, sizeof(own)); tries++) {
+            if (tries >= 5) {
+                err = ESP_ERR_NOT_FOUND;
+                goto done;
+            }
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        dest = own;
+    }
+
+    if (esp_modem_sms_txt_mode(s_dce, true) != ESP_OK) goto done;
+    esp_modem_sms_character_set(s_dce);
+
+    for (int attempts = 1; ; attempts++) {
+        const int64_t began = esp_timer_get_time();
+        err = esp_modem_send_sms(s_dce, dest, text);
+        if (err == ESP_OK) break;
+        /* Refused at once: nothing left the SIM, so asking again is free. A
+         * slow answer or a timeout may have carried the text: not retried. */
+        const bool at_once = err == ESP_FAIL && esp_timer_get_time() - began < 1500000;
+        if (!at_once || attempts >= 5) {
+            sms_log_refusal();
+            err = ESP_FAIL;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+
+done:
+    memset(own, 0, sizeof(own));
     return err;
 }
