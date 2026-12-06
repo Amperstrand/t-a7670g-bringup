@@ -47,7 +47,7 @@
     "modem_pwrkey": 4,
     "modem_dtr": 25,
     "board_power_on": 12,
-    "notes": "UART2 is the modem link. Modem reset is active LOW."
+    "notes": "UART2 is the modem link. Modem reset is active HIGH and rests LOW: a HIGH pulse of 2.6 s resets the modem, and it answers only while the line is low. The step names reset_assert_low and reset_release_high are older than that finding: go by their levels."
   },
   "modem_power_on_sequence_ms": {
     "board_power_on_high_settle": 500,
@@ -56,7 +56,7 @@
     "reset_settle": 500,
     "pwrkey_pulse_high": 1000,
     "modem_boot_wait": 8000,
-    "total_to_at_ready": 12000
+    "total_to_at_ready": 12800
   },
   "sim": {
     "carrier_tested": "Telia Norway (MCC 242, MNC 14)",

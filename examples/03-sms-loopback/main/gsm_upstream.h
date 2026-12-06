@@ -16,7 +16,7 @@ extern "C" {
  *   UART TX: GPIO26 (ESP → Modem)
  *   UART RX: GPIO27 (Modem → ESP)
  *   PWRKEY:  GPIO4
- *   RST:     GPIO5 (active LOW)
+ *   RST:     GPIO5 (active HIGH, rests LOW)
  *   DTR:     GPIO25
  *   Power:   GPIO12 (board power-on)
  */
@@ -24,11 +24,13 @@ typedef struct {
     int uart_tx_pin;        ///< ESP TX → Modem RX (default: GPIO26)
     int uart_rx_pin;        ///< ESP RX ← Modem TX (default: GPIO27)
     int pwrkey_pin;         ///< Power key (default: GPIO4)
-    int reset_pin;          ///< Reset (active LOW) (default: GPIO5)
+    int reset_pin;          ///< Reset (active HIGH) (default: GPIO5)
     int dtr_pin;            ///< Data Terminal Ready (default: GPIO25)
     int power_pin;          ///< Board power-on (default: GPIO12)
     int baud_rate;          ///< UART baud rate (default: 115200)
     const char *apn;        ///< Carrier APN (default: "telia")
+    const char *cops_pin;   ///< Operator lock, numeric MCCMNC (e.g. "24214");
+                            ///< NULL = automatic selection (#23 experiment)
     const char *pin;        ///< SIM PIN (default: "" = no PIN)
     int connect_timeout_ms; ///< Connection timeout (default: 60000)
 } gsm_config_t;
@@ -45,6 +47,7 @@ typedef struct {
     .power_pin = 12, \
     .baud_rate = 921600, \
     .apn = "telia", \
+    .cops_pin = NULL, \
     .pin = "", \
     .connect_timeout_ms = 60000, \
 }

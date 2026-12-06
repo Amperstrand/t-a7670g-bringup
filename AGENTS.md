@@ -15,6 +15,12 @@ Audience: AI coding agents working in this repo. Humans: start with
    AT behavior + bugs), `BRINGUP.md` (factory firmware, power-on,
    backup/restore), `BUILD.md` (toolchain), `RESEARCH.md` (what has been
    proven, with numbers).
+4. **The modem layer is one text.** `gsm_upstream.c` and `gsm_upstream.h`
+   are edited in `examples/02-ap-lte-relay/main` only. Every other example
+   and the sibling projects carry that copy byte for byte:
+   `python3 tools/gsm_upstream.py` compares them, `python3
+   tools/gsm_upstream.py push` copies the canonical one over the rest.
+   Never fix a bug in a copy: it would not reach the others.
 
 ## Build / flash / monitor
 
@@ -61,7 +67,8 @@ idf.py -p <PORT> flash monitor
 - C, ESP-IDF idioms, `ESP_LOGx` logging. One `app_main` per example.
 - **One example = one capability.** Don't grow `01-basic-ap` into a router
   or merge modem code into it; add a new `NN-*` example that composes the
-  pieces it needs (copying `gsm_upstream.c/h` is fine and intended).
+  pieces it needs (copying `gsm_upstream.c/h` is fine and intended: copy
+  it unchanged from `examples/02-ap-lte-relay/main`, never edit the copy).
 - When you change observable behavior, update the example's `expected.json`
   and `README.md` in the same commit.
 - Keep `board.json` current when you learn a new hardware fact (quirk,

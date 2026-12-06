@@ -103,6 +103,15 @@ DNS relay). Expect `PPP GOT IP: ...` roughly 20–30 s after boot.
 - **Power events during early boot** can hard-hang the board with no
   watchdog recovery — see `docs/BRINGUP.md`.
 
+## One modem layer
+
+`gsm_upstream.c` and `gsm_upstream.h`, the modem layer, are one text. They
+are edited in `examples/02-ap-lte-relay/main` and carried as copies, byte
+for byte, into `examples/03-sms-loopback` and into the sibling projects
+(`t-a7670g-tollgate`, `tollgate-s3-rs`). `python3 tools/gsm_upstream.py`
+compares every copy with that one; `python3 tools/gsm_upstream.py push`
+copies it over the rest.
+
 ## Provenance
 
 This repository is the hardware-first subset distilled from a private
