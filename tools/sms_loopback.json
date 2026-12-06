@@ -1,5 +1,6 @@
 {
   "project": "c-bringup",
+  "tests": ["sms"],
   "image_dir": "examples/03-sms-loopback",
   "build": ["idf.py", "build"],
   "idf": true,

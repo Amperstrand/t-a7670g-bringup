@@ -8,6 +8,8 @@ from a routine: one run costs one real SMS and one network registration.
     python3 tools/sms_loopback.py --to +<country><number>
     python3 tools/sms_loopback.py --label 2       # a second run the same day
     python3 tools/sms_loopback.py --selftest      # no board: the logic only
+    python3 tools/sms_loopback.py --test reset --test data --test inbox
+                                                   # what only the Rust image answers
 
 The number is given with --to or read from the first line of NUMBER_FILE
 (outside every repository, mode 0600): never compiled in, sent over the
@@ -15,6 +17,14 @@ console into the RAM of the board for the send alone, and removed from the
 console log kept as evidence. Without either, the board asks the modem for
 the SIM's own number (AT+CNUM) - data-only SIMs often go without one, and
 then the verdict is SKIP with reason=no-own-number.
+
+An image that answers more than the loopback lists it in its manifest
+("tests"); --test picks from it, one console line per test, all in one boot
+of the board:
+
+    reset   the modem's reset pulse, then AT         one more registration
+    data    PPP, a GET that must answer 204, AT     one data session
+    inbox   the SIM's own number, read back in Rust one real SMS
 
 One run, in this order:
 
@@ -28,20 +38,20 @@ One run, in this order:
 4. builds the image of this project and flashes it without a reset, so the
    modem is started once, by the console session that follows;
 5. opens the console - that opening is what boots the board, once - waits
-   for the ready line, sends "sms <number>" (or "sms" for the SIM's own
-   number) and waits for the result line;
+   for the ready line, sends the line of every test in the order asked
+   ("sms <number>", or "sms" for the SIM's own number) and waits for each
+   result line;
 6. writes the redacted console log and the result rows as evidence;
 7. puts the board back to the saved image and proves it by reading the flash
    again - also when a step above failed.
 
-Exit status: 0 PASS, 1 FAIL or SKIP (nothing proven: a SKIP names its reason),
-2 the run could not start, 3 the board was not restored.
+Exit status: 0 every test PASS, 1 a FAIL or SKIP (nothing proven: a SKIP names
+its reason), 2 the run could not start, 3 the board was not restored.
 
 tools/sms_loopback.json says where the image and the evidence of this
 project live, and for the Rust port how cargo builds the image (espflash
 puts it on the board; see rust_recipe). The script itself is one file with
-one content in every project that has the modem layer; Hyttestyring's
-conformance report compares the copies.
+one content in every project that has the modem layer.
 """
 
 import argparse
@@ -79,10 +89,28 @@ READY_TIMEOUT_S = 30
 RESULT_TIMEOUT_S = 300
 READY_LINE = "SMS_LOOPBACK READY"
 MODEM_LINE = "SMS_LOOPBACK MODEM ok"
-RESULT_LINE = re.compile(r"SMS_LOOPBACK RESULT (\w+) ([^\r\n]*)")
-# The names of the metrics are those of Hyttestyring's hardware-test catalog.
+# The tests an image can answer, one console line each: the line the host
+# sends, the start of the line the image answers with, the row's test, and
+# what the test costs beyond the boot's registration (more registrations or
+# data sessions, real SMS).
+TESTS = {
+    "sms": ("sms", "SMS_LOOPBACK RESULT", "sms_loop", (0, 1)),
+    "inbox": ("inbox", "SMS_INBOX RESULT", "sms_inbox", (0, 1)),
+    "data": ("data", "DATA RESULT", "data", (1, 0)),
+    "reset": ("reset", "MODEM_RESET RESULT", "modem_reset", (1, 0)),
+}
+RESULT_LINES = {name: re.compile(re.escape(test[1]) + r" (\w+) ([^\r\n]*)")
+                for name, test in TESTS.items()}
+# The metrics of a row, in a fixed order, bad news first. The names of the
+# loopback's are those of Hyttestyring's hardware-test catalog.
 ROW_ORDER = ("round_trip", "deleted", "sent", "to_own", "step", "ms", "ri_pulses", "tries",
              "attempts", "csq", "reg")
+ROW_ORDERS = {
+    "sms": ROW_ORDER,
+    "inbox": ("deleted", "sent", "from_own", "listed", "polls", "ms"),
+    "data": ("up", "get_http", "at_after", "ms"),
+    "reset": ("at_after", "csq", "ms"),
+}
 
 # The shapes Hyttestyring's tools/pii_scan.py flags in tracked files.
 PHONE = re.compile(r"(?<![\w.+-])\+?\d{8,}(?!\w|\.\d)")
@@ -158,10 +186,10 @@ def console_evidence(text):
     return "\n".join(out) + "\n"
 
 
-def parse_result(text):
-    """(verdict, fields) of the first result line in `text`: its word and its
-    key=value pairs; None when there is none yet."""
-    found = RESULT_LINE.search(text)
+def parse_result(text, test="sms"):
+    """(verdict, fields) of the first result line of `test` in `text`: its
+    word and its key=value pairs; None when there is none yet."""
+    found = RESULT_LINES[test].search(text)
     if not found:
         return None
     fields = {}
@@ -172,20 +200,47 @@ def parse_result(text):
     return found.group(1), fields
 
 
-def metrics(fields, verdict=None):
+def metrics(fields, verdict=None, order=ROW_ORDER):
     """The row's metrics: the result fields in a fixed order, bad news first."""
     fields = dict(fields)
-    if "wait_ms" in fields:
-        fields.setdefault("ms", fields["wait_ms"])
+    for key in ("wait_ms", "waited_ms"):
+        if key in fields:
+            fields.setdefault("ms", fields[key])
     step = fields.get("step", "-")
-    pairs = ["step=" + step] if step != "-" else []
-    pairs += ["%s=%s" % (key, fields[key]) for key in ROW_ORDER
-              if key in fields and key != "step" and key != "wait_ms"]
+    pairs = ["step=" + step] if step not in ("", "-") else []
+    pairs += ["%s=%s" % (key, fields[key]) for key in order
+              if key in fields and key not in ("step", "wait_ms", "waited_ms")]
     if fields.get("err") and fields["err"] != "ESP_OK":
         pairs.append("err=" + fields["err"])
     if verdict == "SKIP":
         pairs.insert(0, "reason=no-own-number")
     return " ".join(pairs)
+
+
+def row_for(test, verdict, fields, ts):
+    """The evidence row of one test's result line."""
+    return {"test": TESTS[test][2], "verdict": verdict,
+            "metrics": metrics(fields, verdict, ROW_ORDERS[test]), "ts": ts}
+
+
+def cost(tests):
+    """(registrations or data sessions, real SMS) of a session with these
+    tests, the boot's registration included."""
+    ops, sms = 1, 0
+    for test in tests:
+        ops += TESTS[test][3][0]
+        sms += TESTS[test][3][1]
+    return ops, sms
+
+
+def session(tests, available):
+    """The tests of one session, in the order asked; Stop when the image
+    does not answer one of them."""
+    for test in tests:
+        if test not in available:
+            raise Stop("the image of this project answers %s, not %s"
+                       % (", ".join(available), test))
+    return list(tests)
 
 
 def crash_line(text):
@@ -200,35 +255,57 @@ def crash_line(text):
     return None
 
 
+def modem_row(fields, modem_ok, ts, number_source):
+    """The evidence row of the boot: what the loopback's result line says
+    about the registration. Empty when the modem did not come up."""
+    if not modem_ok:
+        return []
+    if fields.get("reg") in ("1", "5"):
+        return [{"test": "modem", "verdict": "PASS",
+                 "metrics": "registered=yes csq=%s own_number=%s power_ons=1"
+                 % (fields["csq"],
+                    "network" if fields.get("to_own") == "yes" else number_source),
+                 "ts": ts}]
+    if fields.get("step") in ("sim", "register"):
+        return [{"test": "modem", "verdict": "FAIL",
+                 "metrics": "registered=no step=%s" % fields["step"], "ts": ts}]
+    return [{"test": "modem", "verdict": "SKIP", "metrics": "reason=registration-not-reached",
+             "ts": ts}]
+
+
 def rows(verdict, fields, modem_ok, ts, number_source="network"):
-    """The evidence rows of one run: the modem, then the loopback."""
-    out = []
-    if modem_ok:
-        if fields.get("reg") in ("1", "5"):
-            out.append({"test": "modem", "verdict": "PASS",
-                        "metrics": "registered=yes csq=%s own_number=%s power_ons=1"
-                        % (fields["csq"],
-                           "network" if fields.get("to_own") == "yes" else number_source),
-                        "ts": ts})
-        elif fields.get("step") in ("sim", "register"):
-            out.append({"test": "modem", "verdict": "FAIL",
-                        "metrics": "registered=no step=%s" % fields["step"], "ts": ts})
-        else:
-            out.append({"test": "modem", "verdict": "SKIP", "metrics": "reason=registration-not-reached",
-                        "ts": ts})
-    out.append({"test": "sms_loop", "verdict": verdict, "metrics": metrics(fields, verdict), "ts": ts})
+    """The evidence rows of a loopback run: the modem, then the loopback."""
+    out = modem_row(fields, modem_ok, ts, number_source)
+    out.append(row_for("sms", verdict, fields, ts))
     return out
 
 
-def ledger_check(ops, sent, force):
-    """() when the run fits the ledgers; Stop otherwise."""
-    if len(ops) + 1 > MAX_OPS and not force:
-        raise Stop("%d network registrations in the last 6 h and this run needs one more (max %d): "
-                   "wait, or decide explicitly with --force-budget" % (len(ops), MAX_OPS))
-    if len(sent) + 1 > MAX_SMS and not force:
-        raise Stop("%d SMS in the last 24 h and this run sends one more (max %d): a provider reads "
+def ledger_check(ops, sent, force, need_ops=1, need_sms=1):
+    """() when a run that needs `need_ops` registrations or data sessions and
+    `need_sms` SMS fits the ledgers; Stop otherwise."""
+    if len(ops) + need_ops > MAX_OPS and not force:
+        raise Stop("%d network registrations or data sessions in the last 6 h and this run needs "
+                   "%d more (max %d): wait, or decide explicitly with --force-budget"
+                   % (len(ops), need_ops, MAX_OPS))
+    if need_sms and len(sent) + need_sms > MAX_SMS and not force:
+        raise Stop("%d SMS in the last 24 h and this run sends %d more (max %d): a provider reads "
                    "bulk automated texting as spam. Wait, or decide explicitly with --force-budget"
-                   % (len(sent), MAX_SMS))
+                   % (len(sent), need_sms, MAX_SMS))
+
+
+def spent(started, runs, modem_ok):
+    """(registrations or data sessions, real SMS) a session used: the boot's
+    registration when the modem came up, every registration or session of a
+    test whose line went out, and one SMS for each texting test started,
+    unless its result line says nothing was sent. `runs` answer `started`
+    in order, as far as they go."""
+    ops = (1 if modem_ok else 0) + sum(TESTS[test][3][0] for test in started)
+    sms = 0
+    for at, test in enumerate(started):
+        fields = runs[at]["fields"] if at < len(runs) else {}
+        if TESTS[test][3][1] and fields.get("sent", "yes") == "yes":
+            sms += 1
+    return ops, sms
 
 
 def selftest():
@@ -293,6 +370,117 @@ def selftest():
             pass
     ledger_check([1.0] * MAX_OPS, [1.0] * MAX_SMS, True)
     ledger_check([], [], False)
+    # the tests only the Rust image answers
+    inbox = "SMS_INBOX RESULT PASS step= sent=yes waited_ms=8214 polls=4 listed=1 " \
+            "from_own=yes deleted=yes err=ESP_OK"
+    verdict, fields = parse_result(inbox, "inbox")
+    assert verdict == "PASS" and row_for("inbox", verdict, fields, "t") == {
+        "test": "sms_inbox", "verdict": "PASS",
+        "metrics": "deleted=yes sent=yes from_own=yes listed=1 polls=4 ms=8214", "ts": "t"}, \
+        row_for("inbox", verdict, fields, "t")
+    assert parse_result(inbox, "sms") is None and parse_result(inbox, "data") is None
+    verdict, fields = parse_result("SMS_INBOX RESULT FAIL step=send sent=no waited_ms=0 polls=0 "
+                                   "listed=0 from_own=no deleted=no err=ESP_ERR_NOT_FOUND", "inbox")
+    assert verdict == "FAIL" and metrics(fields, verdict, ROW_ORDERS["inbox"]) == \
+        "step=send deleted=no sent=no from_own=no listed=0 polls=0 ms=0 err=ESP_ERR_NOT_FOUND", \
+        metrics(fields, verdict, ROW_ORDERS["inbox"])
+    verdict, fields = parse_result("DATA RESULT PASS step= up=yes get_http=204 at_after=ok "
+                                   "ms=21876 err=ESP_OK", "data")
+    assert verdict == "PASS" and metrics(fields, verdict, ROW_ORDERS["data"]) == \
+        "up=yes get_http=204 at_after=ok ms=21876"
+    verdict, fields = parse_result("DATA RESULT FAIL step=get up=yes get_http=0 at_after=ok "
+                                   "ms=71000 err=ESP_OK", "data")
+    assert verdict == "FAIL" and metrics(fields, verdict, ROW_ORDERS["data"]) == \
+        "step=get up=yes get_http=0 at_after=ok ms=71000"
+    verdict, fields = parse_result("MODEM_RESET RESULT FAIL at_after=no ms=20000 csq=-1 "
+                                   "err=ESP_ERR_TIMEOUT", "reset")
+    assert verdict == "FAIL" and metrics(fields, verdict, ROW_ORDERS["reset"]) == \
+        "at_after=no csq=-1 ms=20000 err=ESP_ERR_TIMEOUT"
+    assert row_for("reset", "PASS", {"at_after": "ok", "ms": "9123", "csq": "21"}, "t")["metrics"] \
+        == "at_after=ok csq=21 ms=9123"
+    assert cost(["sms"]) == (1, 1) and cost(["reset", "data", "inbox", "sms"]) == (3, 2) \
+        and cost([]) == (1, 0)
+    assert session(["data"], ["sms", "data"]) == ["data"]
+    try:
+        session(["reset"], ["sms"])
+        raise AssertionError("an image without the test must refuse it")
+    except Stop:
+        pass
+    reset, data = {"test": "reset", "fields": {}}, {"test": "data", "fields": {}}
+    assert spent(["sms"], [{"test": "sms", "fields": {"sent": "yes"}}], True) == (1, 1)
+    assert spent(["reset", "data", "inbox"],
+                 [reset, data, {"test": "inbox", "fields": {"sent": "yes"}}], True) == (3, 1)
+    assert spent(["sms", "inbox"], [{"test": "sms", "fields": {"sent": "no"}}], False) == (0, 1)
+    assert spent(["reset"], [], True) == (2, 0)
+    assert spent([], [], True) == (1, 0) and spent([], [], False) == (0, 0)
+
+    # a session on a board that answers from a script: the real waiting runs on it
+    class FakeConsole(Console):
+        """No port: every line is answered from a script, and the real
+        waiting of the console runs on what comes back."""
+        script = {}
+
+        def __init__(self, port):
+            self.text = ""
+            self.answer = READY_LINE + "\r\n" + MODEM_LINE + "\r\n"
+
+        def send(self, line):
+            self.answer = FakeConsole.script.get(line, "")
+
+        def read(self):
+            chunk, self.answer = self.answer, ""
+            self.text += chunk
+            return chunk
+
+        def drain(self, seconds):
+            pass
+
+        def close(self):
+            pass
+
+    def on_a_board(script, tests):
+        saved = globals()["Console"]
+        FakeConsole.script = script
+        globals()["Console"] = FakeConsole
+        try:
+            return run_on_board("fake", None, tests, 0.3)
+        finally:
+            globals()["Console"] = saved
+
+    answers = {
+        "reset": "MODEM_RESET RESULT PASS at_after=ok ms=9123 csq=21 err=ESP_OK\r\n",
+        "data": "DATA RESULT PASS step= up=yes get_http=204 at_after=ok ms=21876 err=ESP_OK\r\n",
+        "inbox": "SMS_INBOX RESULT PASS step= sent=yes waited_ms=8214 polls=4 listed=1 "
+                 "from_own=yes deleted=yes err=ESP_OK\r\n",
+        "sms": "SMS_LOOPBACK RESULT PASS step=- sent=yes round_trip=yes deleted=yes to_own=yes "
+               "wait_ms=3120 ri_pulses=1 tries=2 attempts=1 csq=21 reg=1 err=ESP_OK\r\n",
+    }
+    board = on_a_board(answers, ["reset", "data", "inbox", "sms"])
+    assert board["problem"] is None and board["modem_ok"], board["problem"]
+    assert [one["verdict"] for one in board["runs"]] == ["PASS"] * 4
+    assert spent(board["started"], board["runs"], board["modem_ok"]) == (3, 2)
+    lines, out = report(["reset", "data", "inbox", "sms"], board, "t")
+    assert [line[0] for line in lines] == ["reset", "data", "inbox", "sms"], lines
+    assert lines[0] == ("reset", "PASS at_after=ok csq=21 ms=9123"), lines[0]
+    assert [row["test"] for row in out] == ["modem", "sms_loop", "modem_reset", "data", "sms_inbox"], out
+    board = on_a_board({"reset": answers["reset"]}, ["reset", "data"])
+    assert board["problem"] == "no DATA RESULT line within 0.3 s" and \
+        board["step"] == "data", board["problem"]
+    assert board["started"] == ["reset", "data"] and len(board["runs"]) == 1
+    lines, out = report(["reset", "data"], board, "t")
+    assert lines[1] == ("data", "FAIL step=data err=no-result") and \
+        [row["test"] for row in out] == ["modem_reset", "data"], (lines, out)
+    board = on_a_board({"reset": "Guru Meditation Error: Core  0 panic'ed (StoreProhibited)\r\n"},
+                       ["reset"])
+    assert board["step"] == "crash" and "went down" in board["problem"], board
+    lines, out = report(["reset"], board, "t")
+    assert lines == [("reset", "FAIL step=crash err=no-result")] and \
+        out[0]["test"] == "modem_reset" and out[0]["metrics"] == "step=crash err=no-result", (lines, out)
+    board = on_a_board({"sms": answers["sms"]}, ["sms"])
+    lines, out = report(["sms"], board, "t")
+    assert lines == [("sms", "PASS round_trip=yes deleted=yes sent=yes to_own=yes ms=3120 "
+                              "ri_pulses=1 tries=2 attempts=1 csq=21 reg=1")], lines
+    assert [row["test"] for row in out] == ["modem", "sms_loop"] and out[0]["verdict"] == "PASS"
     short, long = "4712" "3456", "4712" "3456" "7890" "123"
     assert NUMBER.fullmatch("+" + short) and NUMBER.fullmatch(long)
     assert not NUMBER.fullmatch("+" + short + long) and not NUMBER.fullmatch("+" + short[:4])
@@ -573,14 +761,17 @@ class Console:
                 return True
         return False
 
-    def wait_result(self, timeout_s):
+    def wait_result(self, timeout_s, test, start):
+        """(verdict, fields) of the result line of `test` in what came after
+        `start`; None when none came in time. Crash when the image went
+        down."""
         end = time.time() + timeout_s
         while time.time() < end:
             if self.read():
                 line = crash_line(self.text)
                 if line:
                     raise Crash(line)
-                found = parse_result(self.text)
+                found = parse_result(self.text[start:], test)
                 if found:
                     return found
         return None
@@ -598,33 +789,70 @@ class Console:
         self.port.close()
 
 
-def run_on_board(port, number, timeout_s):
-    """The run on the board: {verdict, fields, text, modem_ok, problem}.
-    The number goes over the line; nothing here prints it."""
-    out = {"verdict": "FAIL", "fields": {}, "text": "", "modem_ok": False, "problem": None,
+def run_on_board(port, number, tests, timeout_s):
+    """The session on the board: {runs, started, text, modem_ok, problem,
+    step}. `runs` holds {test, verdict, fields} for every test that answered,
+    in the order asked, and `started` every test whose line went out. The
+    number goes over the line; nothing here prints it."""
+    out = {"runs": [], "started": [], "text": "", "modem_ok": False, "problem": None,
            "step": "console"}
     console = Console(port)
     try:
         if not console.wait_for(READY_LINE, READY_TIMEOUT_S):
             out["problem"] = "the image did not say %s within %d s" % (READY_LINE, READY_TIMEOUT_S)
             return out
-        console.send("sms " + number if number else "sms")
-        try:
-            found = console.wait_result(timeout_s)
-        except Crash as crash:
-            out["step"] = "crash"
-            out["problem"] = "the image went down (%s)" % crash
-            return out
-        if not found:
-            out["problem"] = "no result line within %d s" % timeout_s
-            return out
+        for test in tests:
+            command = "sms " + number if test == "sms" and number else TESTS[test][0]
+            console.send(command)
+            out["started"].append(test)
+            try:
+                found = console.wait_result(timeout_s, test, len(console.text))
+            except Crash as crash:
+                out["step"] = "crash"
+                out["problem"] = "the image went down (%s)" % crash
+                return out
+            if not found:
+                out["step"] = test
+                out["problem"] = "no %s line within %g s" % (TESTS[test][1], timeout_s)
+                return out
+            out["runs"].append({"test": test, "verdict": found[0], "fields": found[1]})
         console.drain(1)
-        out["verdict"], out["fields"] = found
         return out
     finally:
         out["text"] = console.text
         out["modem_ok"] = MODEM_LINE in console.text
         console.close()
+
+
+def report(tests, board, ts, number_source="network"):
+    """(lines, rows) of a session. A line is (test, what follows the start of
+    the image's line); a test that did not answer is one FAIL line and one
+    row - two, with the modem's, when it is the loopback."""
+    runs = board["runs"]
+    done = [one["test"] for one in runs]
+    # the test that did not answer: the one whose line was out, else the first not yet asked
+    unsaid = [test for test in tests if test not in done]
+    unanswered = board["step"] if board["step"] in tests else (unsaid[0] if unsaid else None)
+    lines, evidence = [], []
+    loopback = next((one for one in runs if one["test"] == "sms"), None)
+    if loopback is not None:
+        evidence += rows(loopback["verdict"], loopback["fields"], board["modem_ok"], ts,
+                         number_source)
+    for one in runs:
+        shown = metrics(one["fields"], one["verdict"], ROW_ORDERS[one["test"]])
+        lines.append((one["test"], "%s %s" % (one["verdict"], shown)))
+        if one["test"] != "sms":
+            evidence.append(row_for(one["test"], one["verdict"], one["fields"], ts))
+    if board["problem"]:
+        if unanswered == "sms" and loopback is None:
+            evidence += rows("FAIL", {"step": board["step"], "err": "no-result"}, board["modem_ok"],
+                             ts, number_source)
+        elif unanswered is not None:
+            evidence.append({"test": TESTS[unanswered][2], "verdict": "FAIL",
+                             "metrics": "step=%s err=no-result" % board["step"], "ts": ts})
+        if unanswered is not None:
+            lines.append((unanswered, "FAIL step=%s err=no-result" % board["step"]))
+    return lines, evidence
 
 
 def evidence_paths(manifest, label, evidence_dir=None):
@@ -640,10 +868,14 @@ def evidence_paths(manifest, label, evidence_dir=None):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="The SMS loopback of the modem layer, on the board. Costs one real SMS.")
+        description="The hardware tests of the modem layer, on the board: the SMS loopback "
+                    "by default, which costs one real SMS and one network registration.")
     parser.add_argument("--to", help="text this number instead of the SIM's own (NUMBER_FILE else)")
     parser.add_argument("--port", help="the serial port; else the one CH343 board")
     parser.add_argument("--label", help="a suffix for the evidence files of a further run today")
+    parser.add_argument("--test", action="append", choices=list(TESTS), metavar="NAME",
+                        help="a test of the image, repeatable, in this order (reset, data, inbox "
+                             "when the image answers them); default: sms")
     parser.add_argument("--no-build", action="store_true", help="flash what is built already")
     parser.add_argument("--force-budget", action="store_true",
                         help="run although a ledger is full: a decision, not a default")
@@ -670,8 +902,11 @@ def main(argv):
             print("sms_loopback: %s is readable by others; chmod 600 it" % NUMBER_FILE)
         manifest = load_manifest()
         project = manifest.get("project", REPO.name)
+        tests = session(args.test or ["sms"], manifest.get("tests", ["sms"]))
+        # a session of other tests keeps its tests in the name of its evidence
+        label = args.label if args.label or tests == ["sms"] else "-".join(tests)
         port = find_port(args.port)
-        log_path, rows_path = evidence_paths(manifest, args.label, args.evidence_dir)
+        log_path, rows_path = evidence_paths(manifest, label, args.evidence_dir)
         if log_path.exists() or rows_path.exists():
             raise Stop("%s exists: a further run today takes --label" % log_path.name)
         busy = port_busy(port)
@@ -680,9 +915,10 @@ def main(argv):
         locks = take_locks(project)
         ops = recent(load_list(LEDGER_DIR / "budget.json", "ops"), WINDOW_OPS_S)
         sent = recent(load_list(LEDGER_DIR / "sms.json", "sent"), WINDOW_SMS_S)
-        ledger_check(ops, sent, args.force_budget)
-        print("sms_loopback: the ledgers hold %d registrations in 6 h and %d SMS in 24 h"
-              % (len(ops), len(sent)))
+        need_ops, need_sms = cost(tests)
+        ledger_check(ops, sent, args.force_budget, need_ops, need_sms)
+        print("sms_loopback: the ledgers hold %d registrations or data sessions in 6 h and %d SMS "
+              "in 24 h; this session needs %d and %d" % (len(ops), len(sent), need_ops, need_sms))
 
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -701,7 +937,7 @@ def main(argv):
             if not flash_project(manifest, port, esptool_log):
                 raise Stop("flashing failed: %s" % esptool_log)
             print("sms_loopback: flashed; the board boots once")
-            run = run_on_board(port, number, RESULT_TIMEOUT_S)
+            board = run_on_board(port, number, tests, RESULT_TIMEOUT_S)
         finally:
             print("sms_loopback: putting %s back ..." % backup.name)
             try:
@@ -716,35 +952,39 @@ def main(argv):
             return 3
         return 2
 
-    if run["modem_ok"]:
-        save_list(LEDGER_DIR / "budget.json", "ops", ops + [time.time()])
-    if run["fields"].get("sent") == "yes":
-        save_list(LEDGER_DIR / "sms.json", "sent", sent + [time.time()])
+    used_ops, used_sms = spent(board["started"], board["runs"], board["modem_ok"])
+    if used_ops:
+        save_list(LEDGER_DIR / "budget.json", "ops", ops + [time.time()] * used_ops)
+    if used_sms:
+        save_list(LEDGER_DIR / "sms.json", "sent", sent + [time.time()] * used_sms)
 
-    verdict = run["verdict"]
-    fields = run["fields"]
-    if run["problem"]:
-        fields = dict(fields, step=run["step"], err="no-result")
-        print("sms_loopback: %s" % run["problem"])
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    number_source = "network" if number is None else "argument" if args.to else "file"
+    lines, evidence = report(tests, board, ts, number_source)
+    if board["problem"]:
+        print("sms_loopback: %s" % board["problem"])
+
     report = ["# project: %s" % project, "# utc: %s" % ts,
+              "# tests: %s" % ", ".join(tests),
               "# number: %s" % ("<number>, removed below" if number else
                                 "the SIM's own, read from the modem at run time"),
               "# the boot log before app_main is left out: sizes and addresses only"]
-    log_path.write_text("\n".join(report) + "\n" + redact(console_evidence(run["text"]), number) +
-                        "RESULT %s %s\n" % (verdict, metrics(fields)), encoding="utf-8")
+    log_path.write_text("\n".join(report) + "\n" + redact(console_evidence(board["text"]), number) +
+                        "".join("RESULT %s %s\n" % line for line in lines), encoding="utf-8")
     with open(rows_path, "w", encoding="utf-8") as handle:
-        number_source = "network" if number is None else "argument" if args.to else "file"
-        for row in rows(verdict, fields, run["modem_ok"], ts, number_source):
+        for row in evidence:
             handle.write(json.dumps(row) + "\n")
 
-    print("SMS_LOOPBACK RESULT %s %s" % (verdict, metrics(fields)))
+    for test, text in lines:
+        print("%s %s" % (TESTS[test][1], text))
     print("evidence: %s, %s" % (log_path, rows_path))
     if not restored:
         print(restore_hint(port, backup))
         return 3
     print("sms_loopback: the board runs %s again (read back and compared)" % backup.name)
-    return 0 if verdict == "PASS" else 1
+    proven = (not board["problem"] and done == tests
+              and all(one["verdict"] == "PASS" for one in runs))
+    return 0 if proven else 1
 
 
 def restore_hint(port, backup):
