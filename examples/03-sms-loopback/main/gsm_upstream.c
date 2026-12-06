@@ -34,11 +34,11 @@ static const char *TAG = "gsm_upstream";
 #define PWRKEY_PULSE_MS 1000
 #define RESET_PULSE_MS  2600
 
-/* The esp_modem C API cuts every answer to CONFIG_ESP_MODEM_C_API_STR_MAX
- * bytes (128 unless a project asks for more) and writes that many into the
- * caller's buffer whatever its size. The answer buffers of this file are
- * all this large, so a project may raise the setting up to here: a longer
- * setting needs longer buffers. */
+/* The esp_modem C API cuts every answer of its esp_modem_at() to
+ * CONFIG_ESP_MODEM_C_API_STR_MAX bytes (128 unless a project asks for more)
+ * and writes that many into the caller's buffer whatever its size. The
+ * answer buffers of this file are all this large, so a project may raise
+ * the setting up to here: a longer setting needs longer buffers. */
 #define GSM_ANSWER_MAX  512
 _Static_assert(CONFIG_ESP_MODEM_C_API_STR_MAX <= GSM_ANSWER_MAX,
                "enlarge GSM_ANSWER_MAX: the C API copies up to this many bytes");
@@ -157,6 +157,88 @@ static void on_ip_event(void *arg, esp_event_base_t event_base,
     }
 }
 
+/* The modem boots at 115200, whatever baud it was left at. Phase 1 of the
+ * start: talk to it at 115200 and move it to the baud the layer works at. */
+static void modem_set_baud(void)
+{
+    if (s_config.baud_rate == 115200) return;
+    ESP_LOGI(TAG, "Phase 1: Connecting at 115200 to set modem baud to %d", s_config.baud_rate);
+
+    esp_modem_dte_config_t dte_init = ESP_MODEM_DTE_DEFAULT_CONFIG();
+    dte_init.uart_config.port_num = UART_NUM_2;
+    dte_init.uart_config.tx_io_num = s_config.uart_tx_pin;
+    dte_init.uart_config.rx_io_num = s_config.uart_rx_pin;
+    dte_init.uart_config.rts_io_num = -1;
+    dte_init.uart_config.cts_io_num = -1;
+    dte_init.uart_config.baud_rate = 115200;
+    dte_init.dte_buffer_size = 512;
+    dte_init.task_stack_size = 4096;
+
+    esp_modem_dce_config_t dce_init_cfg = ESP_MODEM_DCE_DEFAULT_CONFIG(s_config.apn);
+
+    esp_modem_dce_t *init_dce = esp_modem_new(&dte_init, &dce_init_cfg, s_ppp_netif);
+    if (init_dce) {
+        /* Wait for modem to be ready at 115200 */
+        for (int i = 0; i < 20; i++) {
+            if (esp_modem_sync(init_dce) == ESP_OK) {
+                ESP_LOGI(TAG, "Modem synced at 115200, switching to %d", s_config.baud_rate);
+                char baud_cmd[64];
+                snprintf(baud_cmd, sizeof(baud_cmd), "AT+IPR=%d", s_config.baud_rate);
+                esp_modem_at(init_dce, baud_cmd, NULL, 3000);
+                vTaskDelay(pdMS_TO_TICKS(200));
+                esp_modem_at(init_dce, "AT&W", NULL, 3000);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        esp_modem_destroy(init_dce);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    ESP_LOGI(TAG, "Phase 2: Connecting at %d baud", s_config.baud_rate);
+}
+
+/* Phase 2 of the start: the DCE the layer works with, at that baud. */
+static esp_modem_dce_t *modem_open_dce(void)
+{
+    esp_modem_dte_config_t dte_config = ESP_MODEM_DTE_DEFAULT_CONFIG();
+    dte_config.uart_config.port_num = UART_NUM_2;
+    dte_config.uart_config.tx_io_num = s_config.uart_tx_pin;
+    dte_config.uart_config.rx_io_num = s_config.uart_rx_pin;
+    dte_config.uart_config.rts_io_num = -1;
+    dte_config.uart_config.cts_io_num = -1;
+    dte_config.uart_config.baud_rate = s_config.baud_rate;
+    dte_config.dte_buffer_size = 2048;
+    dte_config.uart_config.rx_buffer_size = 8192;
+    dte_config.uart_config.tx_buffer_size = 2048;
+    dte_config.task_stack_size = 4096;
+
+    esp_modem_dce_config_t dce_config = ESP_MODEM_DCE_DEFAULT_CONFIG(s_config.apn);
+
+    /* Use GENERIC device (like the official ap_to_pppos example) */
+    return esp_modem_new(&dte_config, &dce_config, s_ppp_netif);
+}
+
+/* The reset pulse, and the modem back as after a power-on. It boots at the
+ * baud it boots at, 115200: when it does not answer at the working baud,
+ * the start of gsm_init() runs again - the baud handshake on a fresh DCE,
+ * since the old one holds the UART at a baud the modem no longer speaks -
+ * and then the DCE the layer works with. */
+static bool modem_reset_reopen(void)
+{
+    modem_hard_reset();
+    if (at_wait_ready(3, 1000)) return true;
+
+    ESP_LOGW(TAG, "Modem not back at %d baud: the baud handshake again", s_config.baud_rate);
+    esp_modem_destroy(s_dce);
+    s_dce = NULL;
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    modem_set_baud();
+    s_dce = modem_open_dce();
+    if (!s_dce) return false;
+    return at_wait_ready(10, 1000);
+}
+
 esp_err_t gsm_init(const gsm_config_t *config)
 {
     if (s_initialized) return ESP_OK;
@@ -183,61 +265,10 @@ esp_err_t gsm_init(const gsm_config_t *config)
         return ESP_FAIL;
     }
 
-    /* Phase 1: Connect at default 115200 baud, switch modem to target baud */
-    if (s_config.baud_rate != 115200) {
-        ESP_LOGI(TAG, "Phase 1: Connecting at 115200 to set modem baud to %d", s_config.baud_rate);
-
-        esp_modem_dte_config_t dte_init = ESP_MODEM_DTE_DEFAULT_CONFIG();
-        dte_init.uart_config.port_num = UART_NUM_2;
-        dte_init.uart_config.tx_io_num = s_config.uart_tx_pin;
-        dte_init.uart_config.rx_io_num = s_config.uart_rx_pin;
-        dte_init.uart_config.rts_io_num = -1;
-        dte_init.uart_config.cts_io_num = -1;
-        dte_init.uart_config.baud_rate = 115200;
-        dte_init.dte_buffer_size = 512;
-        dte_init.task_stack_size = 4096;
-
-        esp_modem_dce_config_t dce_init_cfg = ESP_MODEM_DCE_DEFAULT_CONFIG(s_config.apn);
-
-        esp_modem_dce_t *init_dce = esp_modem_new(&dte_init, &dce_init_cfg, s_ppp_netif);
-        if (init_dce) {
-            /* Wait for modem to be ready at 115200 */
-            for (int i = 0; i < 20; i++) {
-                if (esp_modem_sync(init_dce) == ESP_OK) {
-                    ESP_LOGI(TAG, "Modem synced at 115200, switching to %d", s_config.baud_rate);
-                    char baud_cmd[64];
-                    snprintf(baud_cmd, sizeof(baud_cmd), "AT+IPR=%d", s_config.baud_rate);
-                    esp_modem_at(init_dce, baud_cmd, NULL, 3000);
-                    vTaskDelay(pdMS_TO_TICKS(200));
-                    esp_modem_at(init_dce, "AT&W", NULL, 3000);
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                    break;
-                }
-                vTaskDelay(pdMS_TO_TICKS(1000));
-            }
-            esp_modem_destroy(init_dce);
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
-        ESP_LOGI(TAG, "Phase 2: Connecting at %d baud", s_config.baud_rate);
-    }
+    modem_set_baud();
 
     /* Phase 2: Create DCE at target baud rate */
-    esp_modem_dte_config_t dte_config = ESP_MODEM_DTE_DEFAULT_CONFIG();
-    dte_config.uart_config.port_num = UART_NUM_2;
-    dte_config.uart_config.tx_io_num = s_config.uart_tx_pin;
-    dte_config.uart_config.rx_io_num = s_config.uart_rx_pin;
-    dte_config.uart_config.rts_io_num = -1;
-    dte_config.uart_config.cts_io_num = -1;
-    dte_config.uart_config.baud_rate = s_config.baud_rate;
-    dte_config.dte_buffer_size = 2048;
-    dte_config.uart_config.rx_buffer_size = 8192;
-    dte_config.uart_config.tx_buffer_size = 2048;
-    dte_config.task_stack_size = 4096;
-
-    esp_modem_dce_config_t dce_config = ESP_MODEM_DCE_DEFAULT_CONFIG(s_config.apn);
-
-    /* Use GENERIC device (like the official ap_to_pppos example) */
-    s_dce = esp_modem_new(&dte_config, &dce_config, s_ppp_netif);
+    s_dce = modem_open_dce();
     if (!s_dce) {
         ESP_LOGE(TAG, "Failed to create DCE");
         return ESP_FAIL;
@@ -245,8 +276,7 @@ esp_err_t gsm_init(const gsm_config_t *config)
 
     if (!at_wait_ready(20, 1000)) {
         ESP_LOGW(TAG, "Not responding, trying hard reset");
-        modem_hard_reset();
-        if (!at_wait_ready(10, 2000)) {
+        if (!modem_reset_reopen()) {
             ESP_LOGE(TAG, "Modem not responding after reset");
             return ESP_FAIL;
         }
@@ -493,8 +523,7 @@ esp_err_t gsm_modem_reset(void)
 {
     if (!s_initialized) return ESP_ERR_INVALID_STATE;
     if (s_connected) return ESP_ERR_INVALID_STATE;
-    modem_hard_reset();
-    return at_wait_ready(10, 2000) ? ESP_OK : ESP_ERR_TIMEOUT;
+    return modem_reset_reopen() ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 /* ---- SMS loopback (opt-in hardware test) --------------------------------
  * The board texts a number and reads the text back from the SIM: one real
@@ -855,13 +884,75 @@ done:
  * shapes and counts, never the text.
  */
 
+/* What one answer collects into. The C API's esp_modem_at() hands back the
+ * last line alone of an answer, and a listing or a read is several lines.
+ * esp_modem_command() calls back with all that has arrived whenever a line
+ * ends: the callback keeps the start of it, up to the buffer, and ends the
+ * command when the last line ends the answer. */
+struct at_capture {
+    char *answer;
+    size_t room;
+    size_t len;
+};
+
+static struct at_capture *s_capture = NULL;
+
+/* How the last line of an answer ends it: 1 with OK, -1 with an error - of
+ * the modem, of the SMS service - and 0 when it does not end it yet. */
+static int at_answer_end(const char *text, size_t len)
+{
+    size_t end = len, start, i;
+
+    while (end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r')) end--;
+    start = end;
+    while (start > 0 && text[start - 1] != '\n') start--;
+    if (end - start == 2 && text[start] == 'O' && text[start + 1] == 'K') return 1;
+    for (i = start; i + 5 <= end; i++)
+        if (memcmp(text + i, "ERROR", 5) == 0) return -1;
+    if (end - start == 10 && memcmp(text + start, "NO CARRIER", 10) == 0) return -1;
+    return 0;
+}
+
+static esp_err_t at_collect(uint8_t *data, size_t len)
+{
+    struct at_capture *capture = s_capture;
+    size_t take;
+    int end;
+
+    if (!capture) return ESP_FAIL;
+    take = len < capture->room ? len : capture->room;
+    if (take) {
+        memcpy(capture->answer + capture->len, data, take);
+        capture->len += take;
+        capture->room -= take;
+        capture->answer[capture->len] = '\0';
+    }
+    end = at_answer_end((const char *)data, len);
+    if (end > 0) return ESP_OK;
+    if (end < 0) return ESP_FAIL;
+    return ESP_ERR_NOT_FINISHED;
+}
+
 esp_err_t gsm_at(const char *cmd, char *resp, size_t resp_len, uint32_t timeout_ms)
 {
-    if (!cmd || !cmd[0] || !resp || resp_len < CONFIG_ESP_MODEM_C_API_STR_MAX)
-        return ESP_ERR_INVALID_ARG;
+    struct at_capture capture = {resp, 0, 0};
+    char line[GSM_ANSWER_MAX];
+    size_t n;
+    esp_err_t err;
+
+    if (!cmd || !cmd[0] || !resp || resp_len < 2) return ESP_ERR_INVALID_ARG;
+    n = strlen(cmd);
+    if (n + 2 > sizeof(line)) return ESP_ERR_INVALID_ARG;
     if (!s_initialized || !s_dce || s_connected) return ESP_ERR_INVALID_STATE;
+    memcpy(line, cmd, n);
+    line[n] = '\r';
+    line[n + 1] = '\0';
     memset(resp, 0, resp_len);
-    return esp_modem_at(s_dce, cmd, resp, (int)timeout_ms);
+    capture.room = resp_len - 1;
+    s_capture = &capture;
+    err = esp_modem_command(s_dce, line, at_collect, timeout_ms);
+    s_capture = NULL;
+    return err;
 }
 
 /* Two spellings of one number: a leading "+" and a leading "00" name the

@@ -139,11 +139,14 @@ esp_err_t gsm_power_off(void);
  *
  * For a modem that stopped answering. gsm_init() does the same when the
  * modem does not answer after its power-on. The reset line rests LOW again
- * and the modem boots; the call waits until it answers AT. Needs command
- * mode: after gsm_init() and before gsm_connect(), or after gsm_disconnect().
+ * and the modem boots - at the baud it boots at, 115200: when it does not
+ * answer at the working baud, the baud handshake of gsm_init() runs again.
+ * The call waits until it answers AT. Needs command mode: after gsm_init()
+ * and before gsm_connect(), or after gsm_disconnect().
  *
- * @return ESP_OK when the modem answered within 20 s, ESP_ERR_TIMEOUT when
- *         it did not; ESP_ERR_INVALID_STATE when it is not initialized
+ * @return ESP_OK when the modem answered (within a minute),
+ *         ESP_ERR_TIMEOUT when it did not; ESP_ERR_INVALID_STATE when it is
+ *         not initialized or in data mode
  */
 esp_err_t gsm_modem_reset(void);
 
@@ -188,17 +191,18 @@ esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out);
  * @brief One AT command in command mode, and the modem's answer
  *
  * For the caller's own SMS logic (list, read, delete) in text mode. The
- * answer is what the esp_modem C API returns, cut to
- * CONFIG_ESP_MODEM_C_API_STR_MAX bytes: a long listing may not be complete.
- * Nothing is logged - an answer can hold personal data, so the caller logs
- * shapes and counts, never the text. Needs command mode: after gsm_init()
- * and before gsm_connect(), or after gsm_disconnect().
+ * answer is the whole of what the modem answered, lines and all, cut to
+ * the buffer when it is longer - a listing of many messages is. It ends
+ * with the modem's OK, or with its error line. Nothing is logged - an
+ * answer can hold personal data, so the caller logs shapes and counts,
+ * never the text. Needs command mode: after gsm_init() and before
+ * gsm_connect(), or after gsm_disconnect().
  *
  * @param cmd the command as sent, without a line end
  * @param resp the answer, zeroed first
- * @param resp_len at least CONFIG_ESP_MODEM_C_API_STR_MAX
+ * @param resp_len the size of resp
  * @param timeout_ms how long the modem has
- * @return ESP_OK when it answered OK, an error code otherwise
+ * @return ESP_OK when it ended with OK, an error code otherwise
  */
 esp_err_t gsm_at(const char *cmd, char *resp, size_t resp_len, uint32_t timeout_ms);
 
