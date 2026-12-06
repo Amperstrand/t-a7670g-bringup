@@ -25,6 +25,8 @@ of the board:
     reset   the modem's reset pulse, then AT         one more registration
     data    PPP, a GET that must answer 204, AT     one data session
     inbox   the same number, read back in Rust     one real SMS
+    ladder  the redial ladder, rung by rung         four data sessions, two
+                                                   more registrations
 
 One run, in this order:
 
@@ -91,8 +93,9 @@ FLASH_BAUD = 460800
 READY_TIMEOUT_S = 30
 RESULT_TIMEOUT_S = 300
 # A test may need longer: `data` waits for the network as long as the C layer
-# does (sixty tries, eight seconds apart) before it can answer at all.
-TEST_TIMEOUT_S = {"data": 600}
+# does (sixty tries, eight seconds apart) before it can answer at all, and
+# `ladder` leaves the upstream alone for half a minute before every rung.
+TEST_TIMEOUT_S = {"data": 600, "ladder": 600}
 
 
 def test_timeout(test):
@@ -109,6 +112,7 @@ TESTS = {
     "inbox": ("inbox", "SMS_INBOX RESULT", "sms_inbox", (0, 1)),
     "data": ("data", "DATA RESULT", "data", (1, 0)),
     "reset": ("reset", "MODEM_RESET RESULT", "modem_reset", (1, 0)),
+    "ladder": ("ladder", "LADDER RESULT", "ladder", (6, 0)),
 }
 # The tests that send a real SMS: they take the number, when there is one.
 SMS_TESTS = tuple(test for test in TESTS if TESTS[test][3][1])
@@ -123,6 +127,7 @@ ROW_ORDERS = {
     "inbox": ("deleted", "sent", "from_own", "listed", "polls", "ms"),
     "data": ("up", "get_http", "at_after", "ms"),
     "reset": ("at_after", "csq", "ms"),
+    "ladder": ("up", "redials", "resets", "cycles", "ms"),
 }
 
 # The shapes Hyttestyring's tools/pii_scan.py flags in tracked files.
@@ -444,6 +449,18 @@ def selftest():
     assert spent(["reset"], [], True) == (2, 0)
     assert spent([], [], True) == (1, 0) and spent([], [], False) == (0, 0)
     assert test_timeout("data") >= 60 * 8 + 60 and test_timeout("inbox") == RESULT_TIMEOUT_S
+    assert test_timeout("ladder") >= 6 * 30 + 60
+    ladder = "LADDER RESULT PASS step= up=yes redials=3 resets=2 cycles=1 ms=295000 err=ESP_OK"
+    verdict, fields = parse_result(ladder, "ladder")
+    assert verdict == "PASS" and row_for("ladder", verdict, fields, "t") == {
+        "test": "ladder", "verdict": "PASS",
+        "metrics": "up=yes redials=3 resets=2 cycles=1 ms=295000", "ts": "t"}, \
+        row_for("ladder", verdict, fields, "t")
+    assert parse_result(ladder, "reset") is None
+    verdict, fields = parse_result("LADDER RESULT FAIL step=power-cycle up=no redials=3 resets=2 "
+                                   "cycles=1 ms=295000 err=ESP_ERR_INVALID_STATE", "ladder")
+    assert verdict == "FAIL" and metrics(fields, verdict, ROW_ORDERS["ladder"]).startswith(
+        "step=power-cycle up=no redials=3"), metrics(fields, verdict, ROW_ORDERS["ladder"])
 
     # a session on a board that answers from a script: the real waiting runs on it
     class FakeConsole(Console):
@@ -949,8 +966,8 @@ def main(argv):
     parser.add_argument("--port", help="the serial port; else the one CH343 board")
     parser.add_argument("--label", help="a suffix for the evidence files of a further run today")
     parser.add_argument("--test", action="append", choices=list(TESTS), metavar="NAME",
-                        help="a test of the image, repeatable, in this order (reset, data, inbox "
-                             "when the image answers them); default: sms")
+                        help="a test of the image, repeatable, in this order (reset, data, inbox, "
+                             "ladder when the image answers them); default: sms")
     parser.add_argument("--no-build", action="store_true", help="flash what is built already")
     parser.add_argument("--force-budget", action="store_true",
                         help="run although a ledger is full: a decision, not a default")
