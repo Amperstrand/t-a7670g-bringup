@@ -135,6 +135,19 @@ esp_err_t gsm_get_operator(char *buf, size_t buf_len);
 esp_err_t gsm_power_off(void);
 
 /**
+ * @brief Reset the modem with the pulse of the power-on sequence
+ *
+ * For a modem that stopped answering. gsm_init() does the same when the
+ * modem does not answer after its power-on. The reset line rests LOW again
+ * and the modem boots; the call waits until it answers AT. Needs command
+ * mode: after gsm_init() and before gsm_connect(), or after gsm_disconnect().
+ *
+ * @return ESP_OK when the modem answered within 20 s, ESP_ERR_TIMEOUT when
+ *         it did not; ESP_ERR_INVALID_STATE when it is not initialized
+ */
+esp_err_t gsm_modem_reset(void);
+
+/**
  * @brief Result of gsm_sms_loopback()
  *
  * No personal data: the number that was texted is not part of it.
@@ -170,6 +183,55 @@ typedef struct {
  *         with step "number" when the SIM has no number of its own: then pass one
  */
 esp_err_t gsm_sms_loopback(const char *number, gsm_sms_result_t *out);
+
+/**
+ * @brief One AT command in command mode, and the modem's answer
+ *
+ * For the caller's own SMS logic (list, read, delete) in text mode. The
+ * answer is what the esp_modem C API returns, cut to
+ * CONFIG_ESP_MODEM_C_API_STR_MAX bytes: a long listing may not be complete.
+ * Nothing is logged - an answer can hold personal data, so the caller logs
+ * shapes and counts, never the text. Needs command mode: after gsm_init()
+ * and before gsm_connect(), or after gsm_disconnect().
+ *
+ * @param cmd the command as sent, without a line end
+ * @param resp the answer, zeroed first
+ * @param resp_len at least CONFIG_ESP_MODEM_C_API_STR_MAX
+ * @param timeout_ms how long the modem has
+ * @return ESP_OK when it answered OK, an error code otherwise
+ */
+esp_err_t gsm_at(const char *cmd, char *resp, size_t resp_len, uint32_t timeout_ms);
+
+/**
+ * @brief Text a number - the SIM's own by default - and leave it to the network
+ *
+ * The send of gsm_sms_loopback() without the reading: SIM ready, network
+ * registered, text mode, then the text, asked for again when the modem
+ * refuses it at once. One real SMS per call. `number` is used for the send
+ * only and is never logged.
+ *
+ * @param number where the text goes, in international form; NULL or "" for
+ *        the number the network provisioned on the SIM (AT+CNUM)
+ * @param text the message, at most 160 characters
+ * @return ESP_OK when the modem accepted the text; ESP_ERR_INVALID_STATE
+ *         when the modem is not up, in data mode, or the SIM is not ready;
+ *         ESP_ERR_NOT_SUPPORTED when the network is not joined in time;
+ *         ESP_ERR_NOT_FOUND when the SIM has no number of its own;
+ *         ESP_FAIL when the modem refused the text; ESP_ERR_INVALID_ARG for
+ *         a number or a text it cannot send
+ */
+esp_err_t gsm_sms_send(const char *number, const char *text);
+
+/**
+ * @brief Is this the number the network provisioned on the SIM?
+ *
+ * A leading "+" and a leading "00" name the same number. False when the SIM
+ * has no number of its own or the modem does not answer.
+ *
+ * @param number a sender as the modem reports it
+ * @return true when it is the SIM's own number
+ */
+bool gsm_sms_sender_is_own(const char *number);
 
 #ifdef __cplusplus
 }
